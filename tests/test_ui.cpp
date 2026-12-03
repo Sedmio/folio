@@ -6429,6 +6429,230 @@ private slots:
         QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, 0), Q_ARG(QVariant, false));
         QCOMPARE(columns->property("lastPickedPath").toString(), QString());
     }
+
+    void columnPreviewAndAncestorDragSelection_data()
+    {
+        QTest::addColumn<bool>("mirrored");
+        QTest::newRow("ltr") << false;
+        QTest::newRow("rtl") << true;
+    }
+
+    void columnPreviewAndAncestorDragSelection()
+    {
+        QFETCH(bool, mirrored);
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString dirA = home.filePath("a");
+        const QString dirSub = home.filePath("a/sub");
+        QVERIFY(QDir().mkpath(dirSub));
+        write(home.filePath("a/first.txt"), "1");
+        write(home.filePath("a/second.txt"), "2");
+        write(home.filePath("a/sub/alpha.txt"), "a");
+        write(home.filePath("a/sub/beta.txt"), "b");
+        write(home.filePath("a/sub/gamma.txt"), "c");
+
+        Theme theme(home.filePath("theme"));
+        Translator translator(home.filePath("language"), home.path());
+        FileOps fileOps;
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        Backend backend(home.path());
+        backend.setFileOps(&fileOps);
+        backend.navigate(dirA);
+        QTRY_COMPARE(backend.folder()->rowCount(), 3);
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", home.path()}});
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 1089
+                height: 500
+                visible: true
+                property bool mirrored: false
+                property bool cursorLetGo: false
+                property string loadedPath: ""
+                readonly property int cursor: columns.currentIndex
+                Item {
+                    anchors.fill: parent
+                    LayoutMirroring.enabled: win.mirrored
+                    LayoutMirroring.childrenInherit: true
+                    FolderColumns {
+                        id: columns
+                        objectName: "columns"
+                        anchors.fill: parent
+                        onCursorLetGo: win.cursorLetGo = true
+                    }
+                }
+                Connections {
+                    target: backend.folder
+                    function onLoaded() {
+                        const leaveUnselected = backend.leaveUnselected()
+                        const pending = backend.takeSelection()
+                        const same = backend.folder.path === win.loadedPath
+                        win.loadedPath = backend.folder.path
+                        if (pending || !same)
+                            win.cursorLetGo = false
+                        if (leaveUnselected && !same) {
+                            backend.folder.selectOnly(-1)
+                            columns.letGo()
+                        } else if (pending) {
+                            columns.select(backend.folder.indexOf(pending), false)
+                        } else if (!same) {
+                            columns.select(-1, false)
+                        } else if (!win.cursorLetGo) {
+                            columns.select(Math.min(columns.currentIndex, backend.folder.count - 1), true)
+                        }
+                    }
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnDragSelectionTest.qml"));
+        std::unique_ptr<QObject> root(component.createWithInitialProperties({{"mirrored", mirrored}}));
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *columns = window->findChild<QQuickItem *>("columns");
+        QVERIFY(columns);
+
+        const auto findList = [&](const QString &path) -> QQuickItem * {
+            QQuickItem *found = nullptr;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (found)
+                    return;
+                if (item->inherits("QQuickListView") && item->isVisible()) {
+                    auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                    if (model && model->path() == path) {
+                        found = item;
+                        return;
+                    }
+                }
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(columns);
+            return found;
+        };
+        const auto findRow = [&](QQuickItem *list, const QString &path) -> QQuickItem * {
+            return findVisibleItem(list, [&](QQuickItem *item) {
+                return item->property("path").toString() == path && item->height() > 0;
+            });
+        };
+        const auto findBand = [](QQuickItem *list) -> QQuickItem * {
+            for (QQuickItem *child : list->findChildren<QQuickItem *>()) {
+                if (child->property("dragging").isValid() && child->property("rectOf").isValid())
+                    return child;
+            }
+            return nullptr;
+        };
+        const auto xInColumns = [&](QQuickItem *item) {
+            return item->mapToItem(columns, QPointF(0, 0)).x();
+        };
+
+        // 1. Drag-selecting in the preview column draws a live selection band,
+        // highlights intersected rows, and on release promotes the column in
+        // place with those items selected (#333).
+        QQuickItem *here = nullptr;
+        QTRY_VERIFY((here = findList(dirA)) != nullptr);
+        QQuickItem *subRow = nullptr;
+        QTRY_VERIFY((subRow = findRow(here, dirSub)) != nullptr);
+        clickItem(window, subRow);
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({dirSub}));
+
+        QQuickItem *inside = nullptr;
+        QTRY_VERIFY((inside = findList(dirSub)) != nullptr);
+        auto *insideModel = qobject_cast<FolderModel *>(inside->property("model").value<QObject *>());
+        QVERIFY(insideModel);
+        QTRY_COMPARE(insideModel->rowCount(), 3);
+        QQuickItem *insideBand = findBand(inside);
+        QVERIFY(insideBand);
+        const qreal insideX = xInColumns(inside);
+
+        // Drag upward from empty space below the 3 rows across beta.txt (row 1)
+        // and gamma.txt (row 2), stopping before alpha.txt (row 0).
+        const int rowHeight = columns->property("rowHeight").toInt();
+        const QPoint startPt = inside->mapToScene(QPointF(inside->width() / 2, inside->height() - 40)).toPoint();
+        const QPoint midPt = inside->mapToScene(QPointF(inside->width() / 2, rowHeight * 1.5)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, {}, startPt);
+        QTest::mouseMove(window, startPt - QPoint(0, 12));
+        QTest::mouseMove(window, midPt);
+        QCoreApplication::processEvents();
+        QVERIFY(insideBand->property("dragging").toBool());
+        QCOMPARE(backend.path(), dirA);
+        QCOMPARE(insideModel->selectedPaths(),
+                 QStringList({home.filePath("a/sub/beta.txt"), home.filePath("a/sub/gamma.txt")}));
+
+        QTest::mouseRelease(window, Qt::LeftButton, {}, midPt);
+        QTRY_COMPARE(backend.path(), dirSub);
+        QTRY_VERIFY(!backend.folder()->loading());
+        QCOMPARE(backend.folder()->selectedPaths(),
+                 QStringList({home.filePath("a/sub/beta.txt"), home.filePath("a/sub/gamma.txt")}));
+        QCOMPARE(root->property("cursor").toInt(), -1);
+        QTRY_VERIFY((here = findList(dirSub)) != nullptr);
+        QCOMPARE(xInColumns(here), insideX);
+        QVERIFY(here->property("contentY").toReal() >= 0.0);
+
+        // Selection survives an explicit reload.
+        {
+            QSignalSpy reloaded(backend.folder(), &FolderModel::loaded);
+            backend.folder()->reload();
+            QTRY_VERIFY(!reloaded.isEmpty());
+            QTRY_VERIFY(!backend.folder()->loading());
+            QCOMPARE(backend.folder()->selectedPaths(),
+                     QStringList({home.filePath("a/sub/beta.txt"), home.filePath("a/sub/gamma.txt")}));
+            QCOMPARE(root->property("cursor").toInt(), -1);
+        }
+
+        // 2. Dragging across items in an ancestor column promotes it in place
+        // with the intersected items selected.
+        QQuickItem *ancA = nullptr;
+        QTRY_VERIFY((ancA = findList(dirA)) != nullptr);
+        const qreal ancAX = xInColumns(ancA);
+        const QPoint ancStart = ancA->mapToScene(QPointF(ancA->width() / 2, ancA->height() - 40)).toPoint();
+        const QPoint ancEnd = ancA->mapToScene(QPointF(ancA->width() / 2, rowHeight * 0.5)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, {}, ancStart);
+        QTest::mouseMove(window, ancStart - QPoint(0, 12));
+        QTest::mouseMove(window, ancEnd);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, ancEnd);
+        QTRY_COMPARE(backend.path(), dirA);
+        QTRY_VERIFY(!backend.folder()->loading());
+        QCOMPARE(backend.folder()->selectedPaths(),
+                 QStringList({home.filePath("a/first.txt"), home.filePath("a/second.txt"), dirSub}));
+        QCOMPARE(root->property("cursor").toInt(), -1);
+        QTRY_VERIFY((here = findList(dirA)) != nullptr);
+        QCOMPARE(xInColumns(here), ancAX);
+
+        // 3. Dragging over items in `inside` and returning to empty space before
+        // releasing leaves the current folder and selection untouched.
+        QTRY_VERIFY((subRow = findRow(here, dirSub)) != nullptr);
+        clickItem(window, subRow);
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({dirSub}));
+        QTRY_VERIFY((inside = findList(dirSub)) != nullptr);
+        insideModel = qobject_cast<FolderModel *>(inside->property("model").value<QObject *>());
+        QVERIFY(insideModel);
+        QTRY_COMPARE(insideModel->rowCount(), 3);
+        const QPoint emptyStart = inside->mapToScene(QPointF(inside->width() / 2, inside->height() - 40)).toPoint();
+        const QPoint overRow = inside->mapToScene(QPointF(inside->width() / 2, rowHeight * 1.5)).toPoint();
+        const QPoint backEmpty = inside->mapToScene(QPointF(inside->width() / 2, inside->height() - 80)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, {}, emptyStart);
+        QTest::mouseMove(window, overRow);
+        QCoreApplication::processEvents();
+        QCOMPARE(insideModel->selectedCount(), 2);
+        QTest::mouseMove(window, backEmpty);
+        QCoreApplication::processEvents();
+        QCOMPARE(insideModel->selectedCount(), 0);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, backEmpty);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.path(), dirA);
+        QCOMPARE(backend.folder()->selectedPaths(), QStringList({dirSub}));
+    }
 };
 
 QTEST_MAIN(UiTests)

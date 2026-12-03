@@ -9,6 +9,14 @@ MouseArea {
 
     // The GridView or ListView, and the area each item takes in it.
     required property var view
+    // The model whose selection this band updates (defaults to the active folder).
+    property var folder: backend.folder
+    // Whether pressing in empty space focuses `view` and clicking clears the selection.
+    property bool focusOnPress: true
+    property bool clearOnClick: true
+    signal emptyClicked(int modifiers, point scenePos)
+    signal dragFinished()
+    signal dragCanceled()
     // Uniform row height for a single-column ListView; when set, `rectOf` and
     // `rangeFor` are computed automatically.
     property int rowHeight: 0
@@ -39,25 +47,32 @@ MouseArea {
     }
 
     onPressed: (mouse) => {
-        // Presses on an item belong to the item (select, drag it away);
-        // the padding around a tile is empty space.
-        const i = view.indexAt(mouse.x, mouse.y)
-        if (i >= 0 && hit(rectOf(i), Qt.rect(mouse.x, mouse.y, 0, 0))) {
+        if (!folder) {
             mouse.accepted = false
             return
         }
-        view.forceActiveFocus()
+        // Presses on an item belong to the item (select, drag it away);
+        // the padding around a tile is empty space.
+        const i = view.indexAt(mouse.x, mouse.y)
+        if (i >= 0 && (rowHeight > 0 || hit(rectOf(i), Qt.rect(mouse.x, mouse.y, 0, 0)))) {
+            mouse.accepted = false
+            return
+        }
+        if (focusOnPress)
+            view.forceActiveFocus()
         start = Qt.point(mouse.x, mouse.y)
         end = start
         dragging = false
         const adding = (mouse.modifiers & Qt.AltModifier) !== 0
         before = []
-        if (adding && backend.folder.selectedCount > 0)
+        if (adding && folder.selectedCount > 0)
             for (let i = 0; i < view.count; ++i)
-                if (backend.folder.isSelected(i))
+                if (folder.isSelected(i))
                     before.push(i)
     }
     onPositionChanged: (mouse) => {
+        if (!folder)
+            return
         end = Qt.point(mouse.x, mouse.y)
         if (!dragging && Math.abs(end.x - start.x) + Math.abs(end.y - start.y) < 6)
             return
@@ -73,7 +88,7 @@ MouseArea {
         for (let i = first; i <= last; ++i)
             if (hit(rectOf(i), area))
                 rows.push(i)
-        backend.folder.selectRows(rows)
+        folder.selectRows(rows)
         // Dragging past the top or bottom edge scrolls.
         const onScreen = mouse.y - view.contentY
         const maxScroll = Math.max(0, view.contentHeight - view.height)
@@ -82,14 +97,26 @@ MouseArea {
         else if (onScreen < 24)
             view.contentY = Math.max(0, view.contentY - 16)
     }
-    onReleased: {
+    onReleased: (mouse) => {
         // A click on empty space lets go of the cursor too, so keys that act
         // on the cursor's item (Delete, F2, Return) have nothing to act on.
         if (!dragging) {
-            backend.folder.clearSelection()
-            view.letGo()
+            if (clearOnClick) {
+                if (folder)
+                    folder.clearSelection()
+                view.letGo()
+            }
+            emptyClicked(mouse.modifiers, mapToItem(null, mouse.x, mouse.y))
+            return
         }
         dragging = false
+        dragFinished()
+    }
+    onCanceled: {
+        const wasDragging = dragging
+        dragging = false
+        if (wasDragging)
+            dragCanceled()
     }
 
     Rectangle {

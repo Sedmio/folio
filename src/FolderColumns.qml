@@ -43,6 +43,7 @@ FocusScope {
 
     property bool selectingPicked: false
     function select(row, keep) {
+        clearPendingBand()
         const picked = row >= 0 && lastPickedPath.length > 0 && backend.folder.get(row).path === lastPickedPath
         if (!picked)
             lastPickedPath = ""
@@ -105,6 +106,8 @@ FocusScope {
             ++same
         const navigated = same !== trail.count || same !== want.length || lastPath !== backend.path
         lastPath = backend.path
+        if (pendingBandFolder && backend.path !== pendingBandFolder)
+            clearPendingBand()
         // Somewhere else altogether (another drive, /) starts from its top.
         if (same === 0) {
             hidden = 0
@@ -160,6 +163,13 @@ FocusScope {
                 view.pendingReveal = 0
                 view.reveal(snap, true)
             }
+        }
+    }
+    Connections {
+        target: backend.folder
+        function onLoaded() {
+            if (view.pendingBandFolder)
+                Qt.callLater(view.applyPendingBand)
         }
     }
 
@@ -276,7 +286,48 @@ FocusScope {
         backend.open(target)
         return true
     }
+    // Deferred selection from a rubber-band drag in an ancestor or preview
+    // column, applied once `backend.folder` has loaded the promoted folder.
+    property string pendingBandFolder: ""
+    property var pendingBandPaths: []
+    property real pendingBandScrollY: -1
+    function clearPendingBand() {
+        pendingBandFolder = ""
+        pendingBandPaths = []
+        pendingBandScrollY = -1
+    }
+    function applyPendingBand() {
+        if (!pendingBandFolder)
+            return false
+        if (backend.path !== pendingBandFolder) {
+            clearPendingBand()
+            return false
+        }
+        const rows = []
+        for (let i = 0; i < pendingBandPaths.length; ++i) {
+            const row = backend.folder.indexOfPath(pendingBandPaths[i])
+            if (row >= 0)
+                rows.push(row)
+        }
+        if (rows.length === 0) {
+            if (!backend.folder.loading)
+                clearPendingBand()
+            return false
+        }
+        const scrollY = pendingBandScrollY
+        clearPendingBand()
+        if (here.currentIndex >= 0)
+            view.letGo()
+        backend.folder.selectRows(rows)
+        if (scrollY >= 0) {
+            here.forceLayout()
+            const maxScroll = Math.max(0, here.contentHeight - here.height)
+            here.contentY = Math.max(0, Math.min(maxScroll, scrollY))
+        }
+        return true
+    }
     function pickItem(path, modifiers, scenePos) {
+        clearPendingBand()
         if (resumeDoubleClick(modifiers, scenePos))
             return
         here.forceActiveFocus()
@@ -286,6 +337,7 @@ FocusScope {
         lastPickedPos = scenePos
     }
     function focusFolder(folder, modifiers, scenePos) {
+        clearPendingBand()
         if (scenePos && resumeDoubleClick(modifiers, scenePos))
             return
         if (!folder)
@@ -301,39 +353,52 @@ FocusScope {
             view.letGo()
         }
     }
+    function selectInColumn(folder, paths, scrollY) {
+        if (!folder || !paths || paths.length === 0)
+            return
+        lastPickedPath = ""
+        here.forceActiveFocus()
+        pendingBandFolder = folder
+        pendingBandPaths = paths
+        pendingBandScrollY = scrollY
+        backend.navigate(folder, false)
+        if (backend.path !== folder) {
+            clearPendingBand()
+            return
+        }
+        if (!applyPendingBand() && (here.currentIndex >= 0 || backend.folder.selectedCount > 0)) {
+            backend.folder.clearSelection()
+            view.letGo()
+        }
+    }
 
     component Separator: Rectangle { width: 1; height: parent ? parent.height : 0; color: Qt.alpha(theme.foreground, 0.1) }
     // Files dropped in a column land in the folder it shows. It lies over
     // the whole column, under its items, rather than in the list's content,
     // which ends at its last item.
     component ColumnDrop: FolderDrop { parent: items; anchors.fill: parent; z: -1 }
-    // Clicking empty space below the items in an ancestor or preview column
-    // focuses that folder with no selection. Placed on the column under its
-    // items so empty folders and space past the last row are covered.
-    component ColumnEmptyClick: MouseArea {
-        required property ListView items
-        required property string folder
-        property point pressPos
-        property bool dragged: false
-        parent: items
-        anchors.fill: parent
-        z: -1
-        acceptedButtons: Qt.LeftButton
-        onPressed: (mouse) => {
-            if (items.indexAt(mouse.x + items.contentX, mouse.y + items.contentY) >= 0) {
-                mouse.accepted = false
+    // Empty-space click and rubber-band drag selection in an ancestor or
+    // preview column: clicking empty space focuses that folder with no
+    // selection; dragging across items promotes that column with those items
+    // selected (while dragging over empty space alone leaves navigation alone).
+    component ColumnBand: Band {
+        id: columnBand
+        required property string targetFolder
+        focusOnPress: false
+        clearOnClick: false
+        rowHeight: flick.columns.rowHeight
+        onEmptyClicked: (modifiers, scenePos) => flick.columns.focusFolder(columnBand.targetFolder, modifiers, scenePos)
+        onDragFinished: {
+            if (!columnBand.folder || columnBand.folder.selectedCount === 0)
                 return
-            }
-            pressPos = Qt.point(mouse.x, mouse.y)
-            dragged = false
+            const paths = columnBand.folder.selectedPaths()
+            const scrollY = columnBand.view.contentY
+            columnBand.folder.clearSelection()
+            flick.columns.selectInColumn(columnBand.targetFolder, paths, scrollY)
         }
-        onPositionChanged: (mouse) => {
-            if (Math.hypot(mouse.x - pressPos.x, mouse.y - pressPos.y) >= Qt.styleHints.startDragDistance)
-                dragged = true
-        }
-        onClicked: (mouse) => {
-            if (!dragged)
-                view.focusFolder(folder, mouse.modifiers, mapToItem(null, mouse.x, mouse.y))
+        onDragCanceled: {
+            if (columnBand.folder)
+                columnBand.folder.clearSelection()
         }
     }
     // Where the first item would be, lined up with the names.
@@ -380,6 +445,7 @@ FocusScope {
 
     Flickable {
         id: flick
+        readonly property var columns: view
         anchors.fill: parent
         clip: true
         acceptedButtons: Qt.NoButton
@@ -465,7 +531,7 @@ FocusScope {
                         }
                         onHeightChanged: if (!revealed) revealNext()
                         ColumnDrop { items: column; folder: ancestor.path }
-                        ColumnEmptyClick { items: column; folder: ancestor.path }
+                        ColumnBand { view: column; folder: column.model; targetFolder: ancestor.path }
                         TapHandler {
                             acceptedButtons: Qt.RightButton
                             onTapped: (point) => {
@@ -480,6 +546,7 @@ FocusScope {
                         delegate: FileRow {
                             width: column.width
                             chevron: true
+                            current: selected
                             trail: name === ancestor.next
                             onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
                             onActivated: backend.open(path)
@@ -576,10 +643,11 @@ FocusScope {
                     function onChanged() { insideFolder.reload() }
                 }
                 ColumnDrop { items: inside; folder: view.selected.path ?? "" }
-                ColumnEmptyClick { items: inside; folder: view.selected.path ?? "" }
+                ColumnBand { view: inside; folder: insideFolder; targetFolder: view.selected.path ?? "" }
                 delegate: FileRow {
                     width: inside.width
                     chevron: true
+                    current: selected
                     onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
                     onActivated: backend.open(path)
                 }
