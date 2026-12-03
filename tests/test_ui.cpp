@@ -6652,6 +6652,65 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(backend.path(), dirA);
         QCOMPARE(backend.folder()->selectedPaths(), QStringList({dirSub}));
+
+        // 4. Mid-drag cancellation (e.g. preview column hidden while grabbing)
+        // clears both dragging state and temporary selection on `insideModel`.
+        QTest::mousePress(window, Qt::LeftButton, {}, emptyStart);
+        QTest::mouseMove(window, overRow);
+        QCoreApplication::processEvents();
+        QVERIFY(insideBand->property("dragging").toBool());
+        QCOMPARE(insideModel->selectedCount(), 2);
+        QMetaObject::invokeMethod(columns, "letGo");
+        QCoreApplication::processEvents();
+        QVERIFY(!insideBand->property("dragging").toBool());
+        QCOMPARE(insideModel->selectedCount(), 0);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, overRow);
+        QCoreApplication::processEvents();
+
+        // 5. Uncached (async) promotion with a nonzero scroll offset waits for
+        // `backend.folder` to finish loading, then applies both the dragged
+        // selection and the preserved scroll offset.
+        const QString dirTall = home.filePath(mirrored ? "tall-rtl" : "tall-ltr");
+        QVERIFY(QDir().mkpath(dirTall));
+        for (int i = 0; i < 25; ++i)
+            write(dirTall + QString("/item-%1.txt").arg(i, 2, 10, QLatin1Char('0')), "x");
+        window->resize(1089, 320);
+        QTRY_COMPARE(window->height(), 320);
+        const QStringList tallPicked = {dirTall + "/item-10.txt", dirTall + "/item-11.txt"};
+        const qreal wantedScroll = 160.0;
+        QMetaObject::invokeMethod(columns, "selectInColumn",
+                                  Q_ARG(QVariant, dirTall),
+                                  Q_ARG(QVariant, QVariant::fromValue(tallPicked)),
+                                  Q_ARG(QVariant, wantedScroll));
+        // Cache miss: pending band must stay armed until async load completes.
+        QCOMPARE(backend.path(), dirTall);
+        QCOMPARE(columns->property("pendingBandFolder").toString(), dirTall);
+        QTRY_VERIFY(!backend.folder()->loading());
+        QTRY_COMPARE(columns->property("pendingBandFolder").toString(), QString());
+        QCOMPARE(backend.folder()->selectedPaths(), tallPicked);
+        QCOMPARE(root->property("cursor").toInt(), -1);
+        QTRY_VERIFY((here = findList(dirTall)) != nullptr);
+        QCOMPARE(here->property("contentY").toReal(), wantedScroll);
+
+        // 6. Cached (synchronous) promotion also preserves the nonzero scroll
+        // offset immediately and across a subsequent reload.
+        backend.navigate(dirA);
+        QTRY_COMPARE(backend.path(), dirA);
+        QTRY_VERIFY(!backend.folder()->loading());
+        const qreal cachedScroll = 200.0;
+        QMetaObject::invokeMethod(columns, "selectInColumn",
+                                  Q_ARG(QVariant, dirTall),
+                                  Q_ARG(QVariant, QVariant::fromValue(tallPicked)),
+                                  Q_ARG(QVariant, cachedScroll));
+        QCOMPARE(backend.path(), dirTall);
+        QCOMPARE(columns->property("pendingBandFolder").toString(), QString());
+        QCOMPARE(backend.folder()->selectedPaths(), tallPicked);
+        QCOMPARE(root->property("cursor").toInt(), -1);
+        QTRY_VERIFY((here = findList(dirTall)) != nullptr);
+        QCOMPARE(here->property("contentY").toReal(), cachedScroll);
+        QTRY_VERIFY(!backend.folder()->loading());
+        QCOMPARE(backend.folder()->selectedPaths(), tallPicked);
+        QCOMPARE(here->property("contentY").toReal(), cachedScroll);
     }
 };
 
