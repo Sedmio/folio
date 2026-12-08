@@ -314,6 +314,7 @@ public:
     static QString trashOne(const QString &path, QString *error);
     // The items in the trash that came from `original`, and of them, which
     // newest isn't among `before`: where GIO just put it.
+    static bool matchesTrashedBaseName(const QString &noteBase, const QString &originalName);
     static QStringList trashedFrom(const QString &original);
     static QString trashedSince(const QString &original, const QStringList &before);
     static bool deleteTrashed(const QString &trashedPath);

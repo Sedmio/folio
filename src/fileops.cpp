@@ -1843,13 +1843,83 @@ void FileOps::trash(const QStringList &paths) {
         std::move(work), std::move(done), Lane::Files, paths);
 }
 
+namespace {
+
+QString originalPathInTrashDir(const QString &trashDir, const QString &itemName, const QString &homeTrashClean) {
+    QFile info(trashDir + QStringLiteral("/info/") + itemName + QStringLiteral(".trashinfo"));
+    if (!info.open(QIODevice::ReadOnly))
+        return {};
+    for (QByteArray line : info.readAll().split('\n')) {
+        if (line.endsWith('\r'))
+            line.chop(1);
+        if (!line.startsWith("Path="))
+            continue;
+        const QString path = QUrl::fromPercentEncoding(line.mid(5));
+        if (path.isEmpty())
+            return {};
+        if (path.startsWith('/'))
+            return QDir::cleanPath(path);
+        // A drive's own trash records paths from the top of that drive;
+        // relative paths in the home trash resolve against home.
+        if (trashDir == homeTrashClean)
+            return QDir::cleanPath(QDir::home().filePath(path));
+        const QString up = QFileInfo(trashDir).absolutePath();
+        const QString top = QFileInfo(up).fileName() == QLatin1String(".Trash") ? QFileInfo(up).absolutePath() : up;
+        return QDir::cleanPath(QDir(top).filePath(path));
+    }
+    return {};
+}
+
+} // namespace
+
+bool FileOps::matchesTrashedBaseName(const QString &noteBase, const QString &originalName) {
+    if (noteBase == originalName)
+        return true;
+    if (originalName.isEmpty() || noteBase.size() <= originalName.size() + 1)
+        return false;
+    // Match `originalName` with a single `.<digits>` segment inserted either
+    // at the end (Folio / extensionless GIO: `foo.2`, `foo.md.2`) or right
+    // before any `.` in `originalName` (GIO: `CAMBIOS-v2.2.md`,
+    // `ia-cortex-v2.2.0.0.zip`).
+    const auto hasDigitsSegmentAt = [&](qsizetype pos) {
+        if (!noteBase.startsWith(QStringView(originalName).left(pos)))
+            return false;
+        const QStringView tail = QStringView(originalName).mid(pos);
+        if (!noteBase.endsWith(tail))
+            return false;
+        const qsizetype insertedLen = noteBase.size() - originalName.size();
+        if (insertedLen < 2 || noteBase.at(pos) != QLatin1Char('.'))
+            return false;
+        for (qsizetype i = pos + 1; i < pos + insertedLen; ++i)
+            if (noteBase.at(i) < QLatin1Char('0') || noteBase.at(i) > QLatin1Char('9'))
+                return false;
+        return true;
+    };
+    if (hasDigitsSegmentAt(originalName.size()))
+        return true;
+    for (qsizetype dot = originalName.indexOf(QLatin1Char('.'), 1); dot >= 0;
+         dot = originalName.indexOf(QLatin1Char('.'), dot + 1)) {
+        if (hasDigitsSegmentAt(dot))
+            return true;
+    }
+    return false;
+}
+
 QStringList FileOps::trashedFrom(const QString &original) {
+    const QString name = QFileInfo(original).fileName();
+    const QString homeClean = QDir::cleanPath(homeTrash());
     QStringList found;
-    for (const QString &dir : trashDirs())
-        for (const QString &note : QDir(dir + "/info").entryList(QDir::Files | QDir::Hidden))
-            if (note.endsWith(".trashinfo")
-                && originalPath(dir + "/files/" + note.chopped(10)) == original)
-                found << dir + "/files/" + note.chopped(10);
+    for (const QString &rawDir : trashDirs()) {
+        const QString dir = QDir::cleanPath(rawDir);
+        for (const QString &note : QDir(dir + "/info").entryList(QDir::Files | QDir::Hidden)) {
+            if (!note.endsWith(QLatin1String(".trashinfo")))
+                continue;
+            const QString base = note.chopped(10);
+            if (matchesTrashedBaseName(base, name)
+                && originalPathInTrashDir(dir, base, homeClean) == original)
+                found << dir + "/files/" + base;
+        }
+    }
     return found;
 }
 
@@ -2171,13 +2241,43 @@ QStringList FileOps::trashDirsForMounts(const QString &homeTrashPath, const QStr
             dirs << dir;
     };
 
+    // Identify only the single deepest mount containing `home`, and verify its
+    // filesystem device matches `home` (or `home`'s nearest existing ancestor)
+    // so an ancestor mount (e.g. /mnt/data when homeTrash is under a separate
+    // mount at /mnt/data/home) is never skipped.
+    QString homeMount;
+    for (const QString &rawMount : mounts) {
+        const QString mount = QDir::cleanPath(rawMount);
+        if (mount.isEmpty() || mount == QLatin1Char('/'))
+            continue;
+        if ((home == mount || isStrictAncestorPath(mount, home)) && mount.size() > homeMount.size())
+            homeMount = mount;
+    }
+    if (!homeMount.isEmpty()) {
+        QString probe = home;
+        struct stat homeDevSt{};
+        bool haveHomeDev = false;
+        while (!probe.isEmpty()) {
+            if (::stat(QFile::encodeName(probe).constData(), &homeDevSt) == 0) {
+                haveHomeDev = true;
+                break;
+            }
+            const QString parent = QFileInfo(probe).absolutePath();
+            if (parent == probe)
+                break;
+            probe = parent;
+        }
+        struct stat mountSt{};
+        if (haveHomeDev && ::stat(QFile::encodeName(homeMount).constData(), &mountSt) == 0
+            && mountSt.st_dev != homeDevSt.st_dev) {
+            homeMount.clear();
+        }
+    }
+
     QSet<QString> seenMounts;
     for (const QString &rawMount : mounts) {
         const QString mount = QDir::cleanPath(rawMount);
-        if (mount.isEmpty() || mount == QLatin1Char('/') || seenMounts.contains(mount))
-            continue;
-        // Skip the mount containing homeTrash itself (e.g. /home).
-        if (home == mount || isStrictAncestorPath(mount, home))
+        if (mount.isEmpty() || mount == QLatin1Char('/') || mount == homeMount || seenMounts.contains(mount))
             continue;
         seenMounts.insert(mount);
 
@@ -2262,30 +2362,12 @@ QString FileOps::infoFileFor(const QString &trashedPath) {
 }
 
 QString FileOps::originalPath(const QString &trashedPath) {
-    QFile info(infoFileFor(trashedPath));
-    if (info.fileName().isEmpty() || !info.open(QIODevice::ReadOnly))
+    const QFileInfo item(trashedPath);
+    const QString folder = QDir::cleanPath(item.absolutePath());
+    const QString dir = trashFor(folder);
+    if (dir.isEmpty() || folder != dir + QLatin1String("/files"))
         return {};
-    for (QByteArray line : info.readAll().split('\n')) {
-        if (line.endsWith('\r'))
-            line.chop(1);
-        if (!line.startsWith("Path="))
-            continue;
-        const QString path = QUrl::fromPercentEncoding(line.mid(5));
-        if (path.isEmpty())
-            return {};
-        if (path.startsWith('/'))
-            return QDir::cleanPath(path);
-        // A drive's own trash records paths from the top of that drive;
-        // relative paths in the home trash resolve against home.
-        const QString folder = QDir::cleanPath(QFileInfo(trashedPath).absolutePath());
-        const QString dir = trashFor(folder);
-        if (dir == QDir::cleanPath(homeTrash()))
-            return QDir::cleanPath(QDir::home().filePath(path));
-        const QString up = QFileInfo(dir).absolutePath();
-        const QString top = QFileInfo(up).fileName() == ".Trash" ? QFileInfo(up).absolutePath() : up;
-        return QDir::cleanPath(QDir(top).filePath(path));
-    }
-    return {};
+    return originalPathInTrashDir(dir, item.fileName(), QDir::cleanPath(homeTrash()));
 }
 
 QDateTime FileOps::deletedAt(const QString &trashedPath) {
