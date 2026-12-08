@@ -292,6 +292,16 @@ public:
     static bool sameDrive(const QString &path, const QString &folder);
     // The home trash, where g_file_trash puts things: $XDG_DATA_HOME/Trash.
     static QString homeTrash();
+    // Reachable, deduplicated local mount points from /proc/self/mountinfo
+    // eligible for topdir trash (skipping /, autofs, network and pseudo
+    // filesystems without probing them).
+    static QStringList trashMountsFromMountInfo(const QByteArray &mountInfo);
+    // The trash folders for `homeTrash` and `mounts` owned by `uid`, with
+    // freedesktop Trash spec checks (real directories, sticky .Trash,
+    // deduplicated by inode).
+    static QStringList trashDirsForMounts(const QString &homeTrash, const QStringList &mounts, uint uid);
+    // Overrides mount discovery for tests; std::nullopt restores /proc/self/mountinfo.
+    static void setTrashMountsForTesting(std::optional<QStringList> mounts);
     // The trash folders: the home one, then each mounted drive's own.
     static QStringList trashDirs();
     // For an item directly in a trash's files folder: its note. Empty for
