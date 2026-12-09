@@ -1,5 +1,6 @@
 #include "kineticscroll.h"
 
+#include <QCoreApplication>
 #include <QMetaObject>
 #include <QWheelEvent>
 #include <QtMath>
@@ -62,6 +63,8 @@ void KineticScroll::setTarget(QQuickItem *target) {
     if (m_target)
         m_target->removeEventFilter(this);
     m_target = target;
+    m_coasting = false;
+    m_samples.clear();
     if (m_target)
         m_target->installEventFilter(this);
     emit targetChanged();
@@ -155,6 +158,9 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
     if (watched != m_target)
         return QObject::eventFilter(watched, event);
 
+    if (event == m_forwardingEvent)
+        return false;
+
     if (event->type() == QEvent::MouseButtonPress) {
         stopWheelAnimation();
         m_samples.clear();
@@ -224,15 +230,36 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
         const qreal vx = canX ? qBound(-limit, v.x(), limit) : 0.0;
         const qreal vy = canY ? qBound(-limit, v.y(), limit) : 0.0;
         if (qHypot(vx, vy) >= kMinFlickVelocity) {
-            m_coasting = true;
-            QMetaObject::invokeMethod(m_target, "cancelFlick");
-            QMetaObject::invokeMethod(m_target, "flick", Q_ARG(qreal, vx), Q_ARG(qreal, vy));
+            // Let Flickable process ScrollEnd first so it clears its drag state
+            // (pressed, scrollingPhase, dragging, stealGrab) and runs
+            // returnToBounds() before our flick timeline starts. Otherwise
+            // moving/dragging remain stuck true after coasting finishes, keeping
+            // the scrollbar active and letting a vertical column view swallow
+            // subsequent horizontal swipes.
+            QPointer<KineticScroll> self(this);
+            QPointer<QQuickItem> target = m_target;
+            const QEvent *prevForwarding = m_forwardingEvent;
+            m_forwardingEvent = event;
+            QCoreApplication::sendEvent(target, we);
+            if (!self) {
+                we->ignore();
+                return true;
+            }
+            m_forwardingEvent = prevForwarding;
+            if (target && target == m_target) {
+                QMetaObject::invokeMethod(target, "cancelFlick");
+                QMetaObject::invokeMethod(target, "flick", Q_ARG(qreal, vx), Q_ARG(qreal, vy));
+                m_coasting = target->property("flicking").toBool();
+            } else {
+                m_coasting = false;
+            }
             // Keep ScrollEnd unaccepted so enclosing Flickables (e.g. horizontal
             // columns around a vertical column list) still receive the gesture
             // end to coast or clear their own velocity samples.
             we->ignore();
             return true;
         }
+        m_coasting = false;
         return false;
     }
 

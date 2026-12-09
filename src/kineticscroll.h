@@ -54,4 +54,5 @@ private:
     qreal m_lastAnimatedValue = 0;
     bool m_animatingHorizontal = false;
     bool m_coasting = false;
+    const QEvent *m_forwardingEvent = nullptr;
 };
