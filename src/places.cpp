@@ -577,9 +577,19 @@ QString Places::renamePin(const QString &path, const QString &name) {
         return {};
     if (!writeBookmarks(bookmarks))
         return tr("Couldn't save the pin to %1.").arg(bookmarksPath());
-    const QVariantList before = m_pinned;
-    refreshPinned();
-    if (m_pinned != before)
+    const QString shown = label.isEmpty() ? defaultLabel : label;
+    bool pinChanged = false;
+    for (QVariant &item : m_pinned) {
+        QVariantMap map = item.toMap();
+        if (map.value(QStringLiteral("path")).toString() != clean)
+            continue;
+        if (map.value(QStringLiteral("name")).toString() != shown) {
+            map.insert(QStringLiteral("name"), shown);
+            item = map;
+            pinChanged = true;
+        }
+    }
+    if (pinChanged)
         emit changed();
     return {};
 }
