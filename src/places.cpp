@@ -553,6 +553,37 @@ bool Places::movePin(const QString &path, const QString &destination) {
     return true;
 }
 
+QString Places::renamePin(const QString &path, const QString &name) {
+    const QString clean = QDir::cleanPath(path);
+    const QString trimmed = name.trimmed();
+    if (clean.isEmpty() || trimmed.isEmpty() || listedUnderHome(clean, m_home, m_hidden))
+        return {};
+    bool readable = false;
+    QList<FolioBookmark> bookmarks = readBookmarks(&readable);
+    if (!readable)
+        return tr("Couldn't save the pin to %1.").arg(bookmarksPath());
+    const QString defaultLabel = displayName(QFileInfo(clean).fileName());
+    const QString label = !defaultLabel.isEmpty() && trimmed == defaultLabel ? QString() : trimmed;
+    bool updated = false;
+    for (FolioBookmark &entry : bookmarks) {
+        if (entry.localPath != clean)
+            continue;
+        if (entry.label != label) {
+            entry.label = label;
+            updated = true;
+        }
+    }
+    if (!updated)
+        return {};
+    if (!writeBookmarks(bookmarks))
+        return tr("Couldn't save the pin to %1.").arg(bookmarksPath());
+    const QVariantList before = m_pinned;
+    refreshPinned();
+    if (m_pinned != before)
+        emit changed();
+    return {};
+}
+
 QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
     QVariantList drives;
     QStringList seenDevices;
