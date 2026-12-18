@@ -5,6 +5,7 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QQmlPropertyMap>
+#include <QRegularExpression>
 #include <QSignalSpy>
 
 #include <algorithm>
@@ -8282,35 +8283,8 @@ private slots:
         write(dirC + "/leaf.txt", "c");
         write(dirSub + "/deep.txt", "d");
 
-        QMutex warningMutex;
-        QStringList warnings;
-        static QMutex *s_mutex = nullptr;
-        static QStringList *s_warnings = nullptr;
-        static QtMessageHandler s_prev = nullptr;
-        s_mutex = &warningMutex;
-        s_warnings = &warnings;
-        s_prev = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &ctx, const QString &msg) {
-            if (msg.contains("QQmlVMEMetaObject") || msg.contains("TypeError")
-                || msg.contains("ReferenceError") || msg.contains("delayed function evaluation")) {
-                QMutexLocker lock(s_mutex);
-                s_warnings->append(msg);
-            }
-            if (s_prev)
-                s_prev(type, ctx, msg);
-        });
-        const auto restoreHandler = qScopeGuard([] {
-            qInstallMessageHandler(s_prev);
-            s_prev = nullptr;
-            s_warnings = nullptr;
-            s_mutex = nullptr;
-        });
-
-        const auto takeWarnings = [&] {
-            QMutexLocker lock(&warningMutex);
-            const QStringList copy = warnings;
-            warnings.clear();
-            return copy;
-        };
+        QTest::failOnWarning(QRegularExpression(
+            QStringLiteral("QQmlVMEMetaObject|TypeError|ReferenceError|delayed function evaluation")));
 
         Translator translator(home.filePath("language"), home.path());
         FileOps fileOps;
@@ -8342,170 +8316,88 @@ private slots:
         engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
         engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
 
-        // 1. Startup view-mode switch: Loader creates FolderColumns during initial
-        // evaluation (queueing delayed revealEnd on columnStepChanged) and
-        // immediately replaces it with FolderList during Component.onCompleted
-        // (mirroring Main.qml's Settings restoring a non-columns viewMode).
-        {
-            QQmlComponent component(&engine);
-            component.setData(R"(
-                import QtQuick
-                Window {
-                    id: win
-                    width: 900
-                    height: 500
-                    visible: true
-                    property string viewMode: "columns"
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 600
+                height: 500
+                visible: true
+                property bool switchOnStartup: false
+                property bool mirrored: false
+                property string viewMode: "columns"
+                property alias folderView: view.item
+                Item {
+                    anchors.fill: parent
+                    LayoutMirroring.enabled: win.mirrored
+                    LayoutMirroring.childrenInherit: true
                     Loader {
                         id: view
                         anchors.fill: parent
                         source: win.viewMode === "list" ? "FolderList.qml" : "FolderColumns.qml"
                     }
-                    Component.onCompleted: win.viewMode = "list"
                 }
-            )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsStartupSwitchTest.qml"));
-            std::unique_ptr<QObject> root(component.create());
-            QVERIFY2(root, qPrintable(component.errorString()));
-            QCoreApplication::processEvents();
+                Component.onCompleted: if (switchOnStartup) win.viewMode = "list"
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsDelayedRevealTest.qml"));
+
+        // Restoring a saved list view replaces the columns before their queued reveal runs.
+        {
+            std::unique_ptr<QObject> startup(component.createWithInitialProperties({{"switchOnStartup", true}}));
+            QVERIFY2(startup, qPrintable(component.errorString()));
+            QCOMPARE(startup->property("viewMode").toString(), QStringLiteral("list"));
             QTest::qWait(20);
-            const QStringList caught = takeWarnings();
-            QVERIFY2(caught.isEmpty(), qPrintable(caught.join("\n")));
         }
 
-        const auto findList = [](QQuickItem *scope, const QString &path) -> QQuickItem * {
-            QQuickItem *found = nullptr;
-            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
-                if (found)
-                    return;
-                if (item->inherits("QQuickListView") && item->isVisible()) {
-                    auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
-                    if (model && model->path() == path) {
-                        found = item;
-                        return;
-                    }
-                }
-                for (QQuickItem *child : item->childItems())
-                    walk(child);
-            };
-            walk(scope);
-            return found;
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *columns = root->property("folderView").value<QQuickItem *>();
+        QVERIFY(columns);
+
+        const auto findList = [&](const QString &path) {
+            return findVisibleItem(columns, [&](QQuickItem *item) {
+                if (!item->inherits("QQuickListView"))
+                    return false;
+                auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                return model && model->path() == path;
+            });
+        };
+        const auto inView = [&](QQuickItem *item) {
+            const qreal x = item->mapToItem(columns, QPointF(0, 0)).x();
+            return x >= -0.5 && x + item->width() <= columns->width() + 0.5;
         };
 
-        // 2. Live FolderColumns unloaded in the same event turn after columnStep,
-        // LayoutMirroring, rowHeight, and inside.visible all change (with an item
-        // selected and ancestor columns loaded).
-        {
-            QQmlComponent component(&engine);
-            component.setData(R"(
-                import QtQuick
-                Window {
-                    id: win
-                    width: 600
-                    height: 500
-                    visible: true
-                    property bool mirrored: false
-                    property string viewMode: "columns"
-                    Item {
-                        anchors.fill: parent
-                        LayoutMirroring.enabled: win.mirrored
-                        LayoutMirroring.childrenInherit: true
-                        Loader {
-                            id: view
-                            objectName: "viewLoader"
-                            anchors.fill: parent
-                            source: win.viewMode === "list" ? "FolderList.qml" : "FolderColumns.qml"
-                        }
-                    }
-                }
-            )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsLiveSwitchTest.qml"));
-            std::unique_ptr<QObject> root(component.create());
-            QVERIFY2(root, qPrintable(component.errorString()));
-            auto *window = qobject_cast<QQuickWindow *>(root.get());
-            QVERIFY(QTest::qWaitForWindowExposed(window));
-            auto *loader = window->findChild<QQuickItem *>("viewLoader");
-            QVERIFY(loader);
-            auto *columns = loader->property("item").value<QQuickItem *>();
-            QVERIFY(columns);
-            // Wait for ancestor columns and `here` to load so rowHeight and
-            // revealNext callbacks have live models when destruction happens.
-            QQuickItem *ancB = nullptr;
-            QTRY_VERIFY((ancB = findList(columns, dirB)) != nullptr);
-            auto *ancBModel = qobject_cast<FolderModel *>(ancB->property("model").value<QObject *>());
-            QVERIFY(ancBModel);
-            QTRY_VERIFY(ancBModel->rowCount() > 0);
-            QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, 0), Q_ARG(QVariant, false));
-            QCoreApplication::processEvents();
+        QQuickItem *here = nullptr;
+        QTRY_VERIFY((here = findList(dirC)) != nullptr);
+        QTRY_VERIFY(inView(here));
 
-            // Queue columnStep, LayoutMirroring, rowHeight, and visibility changes,
-            // then switch the Loader away before the event loop drains.
-            theme->insert("textScale", 1.25);
-            columns->setProperty("zoom", 1.5);
-            root->setProperty("mirrored", true);
-            QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, 1), Q_ARG(QVariant, false));
-            root->setProperty("viewMode", "list");
+        QQuickItem *ancestor = nullptr;
+        QTRY_VERIFY((ancestor = findList(dirB)) != nullptr);
+        auto *ancestorModel = qobject_cast<FolderModel *>(ancestor->property("model").value<QObject *>());
+        QVERIFY(ancestorModel);
+        QTRY_VERIFY(ancestorModel->rowCount() > 0);
 
-            QCoreApplication::processEvents();
-            QTest::qWait(20);
-            const QStringList caught = takeWarnings();
-            QVERIFY2(caught.isEmpty(), qPrintable(caught.join("\n")));
-        }
+        // A live view still reveals the active folder after scaling and mirroring.
+        theme->insert("textScale", 1.4);
+        QTRY_COMPARE(columns->property("columnWidth").toInt(), qRound(260 * 1.4));
+        QTRY_VERIFY(inView(here));
+        QVERIFY(root->setProperty("mirrored", true));
+        QTRY_VERIFY(inView(here));
 
-        // 3. When FolderColumns stays alive, delayed revealEnd still runs cleanly
-        // after columnStep and LayoutMirroring changes and keeps `here` in view.
-        {
-            theme->insert("textScale", 1.0);
-            QQmlComponent component(&engine);
-            component.setData(R"(
-                import QtQuick
-                Window {
-                    id: win
-                    width: 600
-                    height: 500
-                    visible: true
-                    property bool mirrored: false
-                    Item {
-                        anchors.fill: parent
-                        LayoutMirroring.enabled: win.mirrored
-                        LayoutMirroring.childrenInherit: true
-                        FolderColumns {
-                            id: columns
-                            objectName: "columns"
-                            anchors.fill: parent
-                        }
-                    }
-                }
-            )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsAliveRevealTest.qml"));
-            std::unique_ptr<QObject> root(component.create());
-            QVERIFY2(root, qPrintable(component.errorString()));
-            auto *window = qobject_cast<QQuickWindow *>(root.get());
-            QVERIFY(QTest::qWaitForWindowExposed(window));
-            auto *columns = window->findChild<QQuickItem *>("columns");
-            QVERIFY(columns);
+        // Queue both reveals before unloading the live view with a selection.
+        QVERIFY(QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, 0), Q_ARG(QVariant, false)));
+        QCoreApplication::processEvents();
 
-            const auto xInColumns = [&](QQuickItem *item) {
-                return item->mapToItem(columns, QPointF(0, 0)).x();
-            };
-
-            QQuickItem *here = nullptr;
-            QTRY_VERIFY((here = findList(columns, dirC)) != nullptr);
-            QTRY_VERIFY(xInColumns(here) >= -0.5 && xInColumns(here) + here->width() <= columns->width() + 0.5);
-
-            // Change columnStep (via textScale) and verify delayed revealEnd keeps `here` in view.
-            theme->insert("textScale", 1.4);
-            QTRY_COMPARE(columns->property("columnWidth").toInt(), qRound(260 * 1.4));
-            QTRY_VERIFY2(xInColumns(here) >= -0.5 && xInColumns(here) + here->width() <= columns->width() + 0.5,
-                         qPrintable(QString("LTR scaled: here=[%1,%2] in [0,%3]")
-                                        .arg(xInColumns(here)).arg(xInColumns(here) + here->width()).arg(columns->width())));
-
-            // Toggle LayoutMirroring and verify delayed revealEnd reveals `here` in RTL.
-            root->setProperty("mirrored", true);
-            QTRY_VERIFY2(xInColumns(here) >= -0.5 && xInColumns(here) + here->width() <= columns->width() + 0.5,
-                         qPrintable(QString("RTL mirrored: here=[%1,%2] in [0,%3]")
-                                        .arg(xInColumns(here)).arg(xInColumns(here) + here->width()).arg(columns->width())));
-
-            const QStringList caught = takeWarnings();
-            QVERIFY2(caught.isEmpty(), qPrintable(caught.join("\n")));
-        }
+        theme->insert("textScale", 1.25);
+        QVERIFY(columns->setProperty("zoom", 1.5));
+        QVERIFY(root->setProperty("mirrored", false));
+        QVERIFY(QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, 1), Q_ARG(QVariant, false)));
+        QVERIFY(root->setProperty("viewMode", QStringLiteral("list")));
+        QTest::qWait(20);
     }
 };
 
