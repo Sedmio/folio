@@ -3138,6 +3138,7 @@ private slots:
             "100 54 0:27 / /proc rw - proc proc rw\n"
             "101 54 0:28 / /sys rw - sysfs sysfs rw\n"
             "102 54 0:9 / /dev rw - devtmpfs devtmpfs rw\n"
+            // A tmpfs can opt in to trash with x-gvfs-trash.
             "103 54 0:61 / /tmp rw - tmpfs tmpfs rw\n"
             "107 54 0:73 / /mnt/ssh rw - fuse.sshfs user@host:/ rw\n"
             "108 54 0:74 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n"
@@ -3164,6 +3165,9 @@ private slots:
             QStringLiteral("/mnt/lit\\040dir"),
             QStringLiteral("/mnt/Datos Públicos"),
             QStringLiteral("/mnt/auto-mounted"),
+            QStringLiteral("/mnt/covered"),
+            QStringLiteral("/mnt/hidden"),
+            QStringLiteral("/tmp"),
         };
         QCOMPARE(mounts, expected);
 

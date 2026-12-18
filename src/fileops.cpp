@@ -2168,7 +2168,7 @@ bool isSkippedTrashMount(const QString &mountPoint, const QByteArray &fsType) {
     if (fsType.startsWith("fuse."))
         return true;
     static const QSet<QByteArray> skipped{
-        "autofs", "proc", "sysfs", "devtmpfs", "devpts", "tmpfs",
+        "autofs", "proc", "sysfs", "devtmpfs", "devpts",
         "cgroup", "cgroup2", "securityfs", "debugfs", "tracefs",
         "pstore", "efivarfs", "configfs", "fusectl", "mqueue",
         "hugetlbfs", "ramfs", "squashfs", "nsfs", "bpf",
