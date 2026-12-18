@@ -1905,31 +1905,6 @@ bool FileOps::matchesTrashedBaseName(const QString &noteBase, const QString &ori
     return false;
 }
 
-QStringList FileOps::trashedFrom(const QString &original) {
-    const QFileInfo originalItem(original);
-    const QString name = originalItem.fileName();
-    const QString homeClean = QDir::cleanPath(homeTrash());
-    QStringList found;
-    for (const QString &rawDir : trashDirs()) {
-        const QString dir = QDir::cleanPath(rawDir);
-        for (const QString &note : QDir(dir + "/info").entryList(QDir::Files | QDir::Hidden)) {
-            if (!note.endsWith(QLatin1String(".trashinfo")))
-                continue;
-            const QString base = note.chopped(10);
-            if (!matchesTrashedBaseName(base, name))
-                continue;
-            const QString recorded = originalPathInTrashDir(dir, base, homeClean);
-            const QFileInfo recordedItem(recorded);
-            // A bind mount can give the same parent directory a different path.
-            if (recorded == original
-                || (!recorded.isEmpty() && recordedItem.fileName() == name
-                    && sameItem(recordedItem.absolutePath() + "/.", originalItem.absolutePath() + "/.")))
-                found << dir + "/files/" + base;
-        }
-    }
-    return found;
-}
-
 // Deletion times count only seconds, so two trashed in one can tie: what
 // was there before isn't it, whatever its time.
 QString FileOps::trashedSince(const QString &original, const QStringList &before) {
@@ -2017,6 +1992,8 @@ std::optional<QStringList> s_testTrashMounts;
 struct MountInfoEntry {
     int mountId = -1;
     int parentId = -1;
+    QByteArray device;
+    QString fsRoot;
     QString mountPoint;
     QByteArray fsType;
 };
@@ -2076,7 +2053,8 @@ QVector<MountInfoEntry> parseReachableMountInfo(const QByteArray &mountInfo) {
         const QString mountPoint = QDir::cleanPath(QFile::decodeName(unescapeMountInfoField(fields[4])));
         if (mountPoint.isEmpty() || !mountPoint.startsWith(QLatin1Char('/')))
             continue;
-        entries.push_back({mountId, parentId, mountPoint, fields[sep + 1]});
+        entries.push_back({mountId, parentId, fields[2], QFile::decodeName(unescapeMountInfoField(fields[3])),
+                           mountPoint, fields[sep + 1]});
     }
 
     QHash<int, int> indexById;
@@ -2145,6 +2123,19 @@ QVector<MountInfoEntry> parseReachableMountInfo(const QByteArray &mountInfo) {
             visit(rIdx);
     }
     return reachable;
+}
+
+std::optional<std::pair<QByteArray, QString>> pathOnMount(const QString &path, const QVector<MountInfoEntry> &mounts) {
+    const MountInfoEntry *mount = nullptr;
+    for (const MountInfoEntry &entry : mounts) {
+        if ((!mount || entry.mountPoint.size() > mount->mountPoint.size())
+            && (entry.mountPoint == path || isStrictAncestorPath(entry.mountPoint, path)))
+            mount = &entry;
+    }
+    if (!mount)
+        return std::nullopt;
+    const QString relative = QDir(mount->mountPoint).relativeFilePath(path);
+    return std::pair{mount->device, QDir::cleanPath(QDir(mount->fsRoot).filePath(relative))};
 }
 
 bool isSkippedTrashMount(const QString &mountPoint, const QByteArray &fsType) {
@@ -2291,6 +2282,40 @@ QStringList FileOps::trashDirs() {
     for (const QStorageInfo &volume : QStorageInfo::mountedVolumes())
         mounts << volume.rootPath();
     return trashDirsForMounts(homeTrash(), mounts, geteuid());
+}
+
+QStringList FileOps::trashedFrom(const QString &original) {
+    const QString name = QFileInfo(original).fileName();
+    const QString homeClean = QDir::cleanPath(homeTrash());
+    std::optional<QVector<MountInfoEntry>> mounts;
+    std::optional<std::pair<QByteArray, QString>> source;
+    QStringList found;
+    for (const QString &rawDir : trashDirs()) {
+        const QString dir = QDir::cleanPath(rawDir);
+        for (const QString &note : QDir(dir + "/info").entryList(QDir::Files | QDir::Hidden)) {
+            if (!note.endsWith(QLatin1String(".trashinfo")))
+                continue;
+            const QString base = note.chopped(10);
+            if (!matchesTrashedBaseName(base, name))
+                continue;
+            const QString recorded = originalPathInTrashDir(dir, base, homeClean);
+            if (recorded != original) {
+                if (recorded.isEmpty() || QFileInfo(recorded).fileName() != name)
+                    continue;
+                if (!mounts) {
+                    // Match bind aliases without probing paths from old trash notes.
+                    QFile file(QStringLiteral("/proc/self/mountinfo"));
+                    mounts = file.open(QIODevice::ReadOnly) ? parseReachableMountInfo(file.readAll())
+                                                            : QVector<MountInfoEntry>{};
+                    source = pathOnMount(original, *mounts);
+                }
+                if (!source || pathOnMount(recorded, *mounts) != source)
+                    continue;
+            }
+            found << dir + "/files/" + base;
+        }
+    }
+    return found;
 }
 
 // The trash folder whose files `path` is among, read from the path: asking

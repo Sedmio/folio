@@ -3472,8 +3472,6 @@ private slots:
         const QString origAbs = work.filePath(origRel);
         QVERIFY(QDir().mkpath(work.filePath("Downloads")));
         QVERIFY(QDir().mkpath(data.filePath("Downloads")));
-        const QString alias = data.filePath("work-alias");
-        QVERIFY(QFile::link(work.path(), alias));
         const QByteArray note = "[Trash Info]\nPath=" + origRel.toUtf8() + "\nDeletionDate=2026-12-08T10:00:00\n";
         for (const char *base : {"archive.tar.gz", "archive.2.tar.gz", "archive.tar.gz.3", "unrelated.txt"}) {
             write(workTrash + "/files/" + QLatin1String(base), "x");
@@ -3487,7 +3485,6 @@ private slots:
                      workTrash + "/files/archive.2.tar.gz",
                      workTrash + "/files/archive.tar.gz.3",
                  }));
-        QCOMPARE(FileOps::trashedFrom(QDir(alias).filePath(origRel)), found);
         QVERIFY(FileOps::trashedFrom(data.filePath(origRel)).isEmpty());
     }
 
