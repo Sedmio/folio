@@ -2145,8 +2145,6 @@ QVector<MountInfoEntry> parseReachableMountInfo(const QByteArray &mountInfo) {
 }
 
 bool isSkippedTrashMount(const QString &mountPoint, const QByteArray &fsType) {
-    if (mountPoint == QLatin1Char('/'))
-        return true;
     static const QStringList systemPrefixes{
         QStringLiteral("/proc"),
         QStringLiteral("/sys"),
@@ -2156,20 +2154,23 @@ bool isSkippedTrashMount(const QString &mountPoint, const QByteArray &fsType) {
     for (const QString &prefix : systemPrefixes)
         if (mountPoint == prefix || isStrictAncestorPath(prefix, mountPoint))
             return true;
+    // Container/sandbox overlay layers under subpaths aren't user volumes,
+    // while a live-ISO root mounted on overlay may still carry /.Trash-<uid>.
+    if (fsType == "overlay" && mountPoint != QLatin1Char('/'))
+        return true;
     // Block-backed FUSE (ntfs-3g, exfat-fuse) reports "fuseblk"; "fuse.*"
     // mounts (gvfs, portal, sshfs, rclone, AppImage) are virtual or remote
-    // and must not be probed here.
+    // and must not be probed here. Unmounted autofs entries must never be
+    // touched either, or probing wakes idle x-systemd.automount units.
     if (fsType.startsWith("fuse."))
         return true;
     static const QSet<QByteArray> skipped{
         "autofs", "proc", "sysfs", "devtmpfs", "devpts", "tmpfs",
         "cgroup", "cgroup2", "securityfs", "debugfs", "tracefs",
         "pstore", "efivarfs", "configfs", "fusectl", "mqueue",
-        "hugetlbfs", "ramfs", "overlay", "squashfs", "nsfs", "bpf",
+        "hugetlbfs", "ramfs", "squashfs", "nsfs", "bpf",
         "binfmt_misc", "rpc_pipefs", "rootfs", "selinuxfs", "sockfs",
         "pipefs", "anon_inodefs", "erofs", "fuse",
-        "nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "davfs",
-        "afs", "ceph", "glusterfs", "ncpfs", "ocfs2", "gfs2", "lustre", "9p",
     };
     return skipped.contains(fsType);
 }
@@ -2223,7 +2224,7 @@ QStringList FileOps::trashDirsForMounts(const QString &homeTrashPath, const QStr
             *out = st;
         return true;
     };
-    if (struct stat homeSt{}; isRealDir(home, &homeSt))
+    if (struct stat homeSt{}; ::stat(QFile::encodeName(home).constData(), &homeSt) == 0 && S_ISDIR(homeSt.st_mode))
         seenInodes.insert({quint64(homeSt.st_dev), quint64(homeSt.st_ino)});
 
     const QString uidStr = QString::number(uid);
@@ -2241,55 +2242,27 @@ QStringList FileOps::trashDirsForMounts(const QString &homeTrashPath, const QStr
             dirs << dir;
     };
 
-    // Identify only the single deepest mount containing `home`, and verify its
-    // filesystem device matches `home` (or `home`'s nearest existing ancestor)
-    // so an ancestor mount (e.g. /mnt/data when homeTrash is under a separate
-    // mount at /mnt/data/home) is never skipped.
-    QString homeMount;
-    for (const QString &rawMount : mounts) {
-        const QString mount = QDir::cleanPath(rawMount);
-        if (mount.isEmpty() || mount == QLatin1Char('/'))
-            continue;
-        if ((home == mount || isStrictAncestorPath(mount, home)) && mount.size() > homeMount.size())
-            homeMount = mount;
-    }
-    if (!homeMount.isEmpty()) {
-        QString probe = home;
-        struct stat homeDevSt{};
-        bool haveHomeDev = false;
-        while (!probe.isEmpty()) {
-            if (::stat(QFile::encodeName(probe).constData(), &homeDevSt) == 0) {
-                haveHomeDev = true;
-                break;
-            }
-            const QString parent = QFileInfo(probe).absolutePath();
-            if (parent == probe)
-                break;
-            probe = parent;
-        }
-        struct stat mountSt{};
-        if (haveHomeDev && ::stat(QFile::encodeName(homeMount).constData(), &mountSt) == 0
-            && mountSt.st_dev != homeDevSt.st_dev) {
-            homeMount.clear();
-        }
-    }
-
+    // Check every mount, including `/` and the volume holding `homeTrash`:
+    // a disk may legitimately hold both `$XDG_DATA_HOME/Trash` and a top-level
+    // `.Trash-<uid>` (or `.Trash/<uid>`). `seenInodes` prevents duplicates if
+    // both paths resolve to the same directory.
     QSet<QString> seenMounts;
     for (const QString &rawMount : mounts) {
         const QString mount = QDir::cleanPath(rawMount);
-        if (mount.isEmpty() || mount == QLatin1Char('/') || mount == homeMount || seenMounts.contains(mount))
+        if (mount.isEmpty() || seenMounts.contains(mount))
             continue;
         seenMounts.insert(mount);
 
+        const QString prefix = mount == QLatin1Char('/') ? QString() : mount;
         // Method 1 (freedesktop Trash spec): <topdir>/.Trash/<uid>, only when
         // <topdir>/.Trash is a real directory with the sticky bit set.
-        const QString shared = mount + QStringLiteral("/.Trash");
+        const QString shared = prefix + QStringLiteral("/.Trash");
         struct stat sharedSt{};
         if (isRealDir(shared, &sharedSt) && (sharedSt.st_mode & S_ISVTX))
             addIfValid(shared + QLatin1Char('/') + uidStr);
 
         // Method 2 (freedesktop Trash spec): <topdir>/.Trash-<uid>.
-        addIfValid(mount + QStringLiteral("/.Trash-") + uidStr);
+        addIfValid(prefix + QStringLiteral("/.Trash-") + uidStr);
     }
     return dirs;
 }
@@ -2314,8 +2287,8 @@ QStringList FileOps::trashDirs() {
             return trashDirsForMounts(homeTrash(), *s_testTrashMounts, geteuid());
     }
     // Read /proc/self/mountinfo directly instead of QStorageInfo::mountedVolumes(),
-    // which calls open()/statfs() on every mount and wakes autofs or stalls on
-    // offline network shares.
+    // which opens and stats every mount entry (waking idle autofs units and
+    // stalling on slow virtual FUSE mounts).
     QFile file(QStringLiteral("/proc/self/mountinfo"));
     if (file.open(QIODevice::ReadOnly))
         return trashDirsForMounts(homeTrash(), trashMountsFromMountInfo(file.readAll()), geteuid());

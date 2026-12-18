@@ -3131,14 +3131,14 @@ private slots:
             // Ancestor-covered mount: /mnt/hidden (tmpfs) hides /mnt/hidden/sub (ext4).
             "95 54 8:97 / /mnt/hidden/sub rw - ext4 /dev/sdg1 rw\n"
             "96 54 0:53 / /mnt/hidden rw - tmpfs tmpfs rw\n"
-            // Pseudo, virtual, and network filesystems must all be skipped.
+            // Active NFSv4 mounted on top of autofs under /home (issue #137): must be included.
+            "97 40 0:70 / /home/user/Music rw - autofs systemd-1 rw\n"
+            "98 97 0:71 / /home/user/Music rw - nfs4 nas:/music rw\n"
+            // Pseudo and virtual/remote FUSE filesystems must be skipped.
             "100 54 0:27 / /proc rw - proc proc rw\n"
             "101 54 0:28 / /sys rw - sysfs sysfs rw\n"
             "102 54 0:9 / /dev rw - devtmpfs devtmpfs rw\n"
             "103 54 0:61 / /tmp rw - tmpfs tmpfs rw\n"
-            "104 54 0:70 / /mnt/nfs rw - nfs4 nas:/export rw\n"
-            "105 54 0:71 / /mnt/smb rw - cifs //nas/share rw\n"
-            "106 54 0:72 / /mnt/smb3 rw - smb3 //nas/share3 rw\n"
             "107 54 0:73 / /mnt/ssh rw - fuse.sshfs user@host:/ rw\n"
             "108 54 0:74 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n"
             "109 54 0:75 / /run/user/1000/doc rw - fuse.portal portal rw\n"
@@ -3152,7 +3152,9 @@ private slots:
 
         const QStringList mounts = FileOps::trashMountsFromMountInfo(mountInfo);
         const QStringList expected{
+            QStringLiteral("/"),
             QStringLiteral("/home"),
+            QStringLiteral("/home/user/Music"),
             QStringLiteral("/mnt/data"),
             QStringLiteral("/mnt/work"),
             QStringLiteral("/mnt/datos"),
@@ -3163,6 +3165,12 @@ private slots:
             QStringLiteral("/mnt/auto-mounted"),
         };
         QCOMPARE(mounts, expected);
+
+        // A live-ISO root on overlay stays eligible while sub-overlays are skipped.
+        const QByteArray overlayRootInfo =
+            "1 1 0:30 / / rw - overlay overlay rw\n"
+            "2 1 0:31 / /var/lib/container rw - overlay overlay rw\n";
+        QCOMPARE(FileOps::trashMountsFromMountInfo(overlayRootInfo), QStringList{QStringLiteral("/")});
     }
 
     void trashDirsEnforcesSpecAndDeduplicates()
@@ -3180,8 +3188,10 @@ private slots:
         const QString uidStr = QString::number(uid);
 
         QVERIFY(QDir().mkpath(homeTrash + "/files"));
-        // Home mount also has a .Trash-<uid> that must be ignored because homeTrash lives on it.
-        QVERIFY(QDir().mkpath(homeMount + "/.Trash-" + uidStr + "/files"));
+        // Top-level .Trash-<uid> on the same mount as $XDG_DATA_HOME/Trash must
+        // stay discoverable alongside homeTrash (regression guard for #452).
+        const QString homeMountTrash = homeMount + "/.Trash-" + uidStr;
+        QVERIFY(QDir().mkpath(homeMountTrash + "/files"));
 
         // Valid Method 2: <topdir>/.Trash-<uid>
         const QString workTrash = workMount + "/.Trash-" + uidStr;
@@ -3207,7 +3217,6 @@ private slots:
         QVERIFY(QFile::link(stickyShared, symlinkMount + "/.Trash"));
 
         const QStringList mounts{
-            QStringLiteral("/"),
             homeMount,
             workMount,
             workMount,
@@ -3217,10 +3226,20 @@ private slots:
             symlinkMount,
         };
         const QStringList dirs = FileOps::trashDirsForMounts(homeTrash, mounts, uid);
-        QCOMPARE(dirs, (QStringList{homeTrash, workTrash, stickyTrash}));
+        QCOMPARE(dirs, (QStringList{homeTrash, homeMountTrash, workTrash, stickyTrash}));
+
+        // If homeTrash itself points to the exact same directory inode as
+        // <topdir>/.Trash-<uid>, inode deduplication avoids listing it twice.
+        QCOMPARE(FileOps::trashDirsForMounts(homeMountTrash, {homeMount}, uid), QStringList{homeMountTrash});
+
+        // Root topdir trash (`/.Trash-<uid>`) is recognized cleanly without double slashes.
+        QVERIFY(FileOps::inTrash("/.Trash-" + uidStr + "/files/root-item.txt"));
+        QCOMPARE(FileOps::infoFileFor("/.Trash-" + uidStr + "/files/root-item.txt"),
+                 "/.Trash-" + uidStr + "/info/root-item.txt.trashinfo");
 
         // Different owner uid must be rejected.
-        QCOMPARE(FileOps::trashDirsForMounts(homeTrash, {workMount, stickyMount}, uid + 1), QStringList{homeTrash});
+        QCOMPARE(FileOps::trashDirsForMounts(homeTrash, {homeMount, workMount, stickyMount}, uid + 1),
+                 QStringList{homeTrash});
     }
 
     void trashViewHandlesExternalMountLifecycle()
@@ -3331,7 +3350,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(workTrash + "/directorysizes"));
     }
 
-    void trashDirsKeepsAncestorMountWhenHomeLivesUnderNestedMount()
+    void trashViewListsHomeTrashAlongsideSameMountTopdirTrash()
     {
         QTemporaryDir root;
         const QString dataMount = root.filePath("mnt/data");
@@ -3348,15 +3367,27 @@ private slots:
         QVERIFY(QDir().mkpath(dataTrash + "/files"));
         QVERIFY(QDir().mkpath(dataTrash + "/info"));
         QVERIFY(QDir().mkpath(nestedHomeTrash + "/files"));
+        QVERIFY(QDir().mkpath(nestedHomeTrash + "/info"));
 
-        // Only the deepest mount holding homeTrash (/mnt/data/home) is skipped;
-        // the ancestor mount (/mnt/data) keeps its own .Trash-<uid>.
+        // Both the ancestor mount (/mnt/data) and the mount holding $XDG_DATA_HOME/Trash
+        // (/mnt/data/home) keep their top-level .Trash-<uid> discoverable alongside homeTrash.
         const QStringList dirs = FileOps::trashDirsForMounts(homeTrash, {dataMount, nestedHomeMount}, uid);
-        QCOMPARE(dirs, (QStringList{homeTrash, dataTrash}));
+        QCOMPARE(dirs, (QStringList{homeTrash, dataTrash, nestedHomeTrash}));
 
         const auto restoreData = dataHomeAt(xdgDataHome);
         FileOps::setTrashMountsForTesting(QStringList{dataMount, nestedHomeMount});
         const auto restoreMounts = qScopeGuard([] { FileOps::setTrashMountsForTesting(std::nullopt); });
+
+        const QString homeItem = homeTrash + "/files/from-home.txt";
+        write(homeItem, "home");
+        write(homeTrash + "/info/from-home.txt.trashinfo",
+              "[Trash Info]\nPath=" + nestedHomeMount.toUtf8()
+                  + "/user/from-home.txt\nDeletionDate=2026-12-08T09:59:00\n");
+
+        const QString sameDiskTopItem = nestedHomeTrash + "/files/from-same-disk-top.txt";
+        write(sameDiskTopItem, "same-disk-top");
+        write(nestedHomeTrash + "/info/from-same-disk-top.txt.trashinfo",
+              "[Trash Info]\nPath=shared/from-same-disk-top.txt\nDeletionDate=2026-12-08T09:59:30\n");
 
         const QString trashedA = dataTrash + "/files/a.txt";
         const QString trashedB = dataTrash + "/files/b.txt";
@@ -3368,17 +3399,29 @@ private slots:
               "[Trash Info]\nPath=work/b.txt\nDeletionDate=2026-12-08T10:01:00\n");
 
         FileOps ops;
-        QCOMPARE(FileOps::trashDirs(), (QStringList{homeTrash, dataTrash}));
-        QCOMPARE(ops.trashCount(), 2);
+        QCOMPARE(FileOps::trashDirs(), (QStringList{homeTrash, dataTrash, nestedHomeTrash}));
+        QCOMPARE(ops.trashCount(), 4);
+        QVERIFY(FileOps::inTrash(sameDiskTopItem));
+        QCOMPARE(FileOps::originalPath(sameDiskTopItem), nestedHomeMount + "/shared/from-same-disk-top.txt");
+        QCOMPARE(FileOps::trashedFrom(nestedHomeMount + "/shared/from-same-disk-top.txt"),
+                 QStringList{sameDiskTopItem});
         QCOMPARE(FileOps::originalPath(trashedA), dataMount + "/work/a.txt");
         QCOMPARE(FileOps::trashedFrom(dataMount + "/work/a.txt"), QStringList{trashedA});
 
         FolderModel model;
         model.setPath(homeTrash + "/files");
         QTRY_VERIFY(!model.loading());
-        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.rowCount(), 4);
+        QSet<QString> listedPaths;
+        for (int i = 0; i < model.rowCount(); ++i)
+            listedPaths.insert(model.get(i).value("path").toString());
+        QCOMPARE(listedPaths, (QSet<QString>{homeItem, sameDiskTopItem, trashedA, trashedB}));
 
         QString error;
+        QCOMPARE(FileOps::restoreOne(sameDiskTopItem, &error), nestedHomeMount + "/shared/from-same-disk-top.txt");
+        QVERIFY(error.isEmpty());
+        QVERIFY(QFileInfo::exists(nestedHomeMount + "/shared/from-same-disk-top.txt"));
+
         QCOMPARE(FileOps::restoreOne(trashedA, &error), dataMount + "/work/a.txt");
         QVERIFY(error.isEmpty());
         QVERIFY(QFileInfo::exists(dataMount + "/work/a.txt"));
@@ -3387,6 +3430,7 @@ private slots:
         ops.emptyTrash();
         QTRY_COMPARE(emptied.count(), 1);
         QCOMPARE(ops.trashCount(), 0);
+        QVERIFY(!QFileInfo::exists(homeItem));
         QVERIFY(!QFileInfo::exists(trashedB));
     }
 
