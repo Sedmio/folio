@@ -292,7 +292,7 @@ public:
     static bool sameDrive(const QString &path, const QString &folder);
     // The home trash, where g_file_trash puts things: $XDG_DATA_HOME/Trash.
     static QString homeTrash();
-    // Reachable, deduplicated mount points from /proc/self/mountinfo eligible
+    // Reachable mount points from /proc/self/mountinfo eligible
     // for topdir trash (skipping unmounted autofs, kernel pseudo-filesystems,
     // and virtual/remote FUSE mounts without probing them).
     static QStringList trashMountsFromMountInfo(const QByteArray &mountInfo);

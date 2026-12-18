@@ -3111,7 +3111,7 @@ private slots:
             "40 54 0:41 /@home /home rw,noatime shared:2 - btrfs /dev/dm-0 rw\n"
             "41 54 0:41 /@data /mnt/data rw,noatime shared:3 - btrfs /dev/dm-0 rw\n"
             "80 54 259:6 / /mnt/work rw,noatime shared:4 - ext4 /dev/nvme0n1p6 rw\n"
-            // Duplicate bind mount of /mnt/work (same dev + fsRoot) must collapse.
+            // Keep the bind alias in case the original mount cannot be read.
             "81 54 259:6 / /mnt/work-bind rw,noatime shared:4 - ext4 /dev/nvme0n1p6 rw\n"
             // NTFS via ntfs-3g (fuseblk) and kernel ntfs3.
             "82 54 259:7 / /mnt/datos rw - fuseblk /dev/nvme0n1p7 rw\n"
@@ -3157,6 +3157,7 @@ private slots:
             QStringLiteral("/home/user/Music"),
             QStringLiteral("/mnt/data"),
             QStringLiteral("/mnt/work"),
+            QStringLiteral("/mnt/work-bind"),
             QStringLiteral("/mnt/datos"),
             QStringLiteral("/mnt/win"),
             QStringLiteral("/run/media/user/My USB"),
@@ -3465,6 +3466,10 @@ private slots:
 
         const QString origRel = "Downloads/archive.tar.gz";
         const QString origAbs = work.filePath(origRel);
+        QVERIFY(QDir().mkpath(work.filePath("Downloads")));
+        QVERIFY(QDir().mkpath(data.filePath("Downloads")));
+        const QString alias = data.filePath("work-alias");
+        QVERIFY(QFile::link(work.path(), alias));
         const QByteArray note = "[Trash Info]\nPath=" + origRel.toUtf8() + "\nDeletionDate=2026-12-08T10:00:00\n";
         for (const char *base : {"archive.tar.gz", "archive.2.tar.gz", "archive.tar.gz.3", "unrelated.txt"}) {
             write(workTrash + "/files/" + QLatin1String(base), "x");
@@ -3478,6 +3483,8 @@ private slots:
                      workTrash + "/files/archive.2.tar.gz",
                      workTrash + "/files/archive.tar.gz.3",
                  }));
+        QCOMPARE(FileOps::trashedFrom(QDir(alias).filePath(origRel)), found);
+        QVERIFY(FileOps::trashedFrom(data.filePath(origRel)).isEmpty());
     }
 
     void folderSortsFiveWays()

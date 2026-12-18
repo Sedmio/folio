@@ -1906,7 +1906,8 @@ bool FileOps::matchesTrashedBaseName(const QString &noteBase, const QString &ori
 }
 
 QStringList FileOps::trashedFrom(const QString &original) {
-    const QString name = QFileInfo(original).fileName();
+    const QFileInfo originalItem(original);
+    const QString name = originalItem.fileName();
     const QString homeClean = QDir::cleanPath(homeTrash());
     QStringList found;
     for (const QString &rawDir : trashDirs()) {
@@ -1915,8 +1916,14 @@ QStringList FileOps::trashedFrom(const QString &original) {
             if (!note.endsWith(QLatin1String(".trashinfo")))
                 continue;
             const QString base = note.chopped(10);
-            if (matchesTrashedBaseName(base, name)
-                && originalPathInTrashDir(dir, base, homeClean) == original)
+            if (!matchesTrashedBaseName(base, name))
+                continue;
+            const QString recorded = originalPathInTrashDir(dir, base, homeClean);
+            const QFileInfo recordedItem(recorded);
+            // A bind mount can give the same parent directory a different path.
+            if (recorded == original
+                || (!recorded.isEmpty() && recordedItem.fileName() == name
+                    && sameItem(recordedItem.absolutePath() + "/.", originalItem.absolutePath() + "/.")))
                 found << dir + "/files/" + base;
         }
     }
@@ -2010,11 +2017,8 @@ std::optional<QStringList> s_testTrashMounts;
 struct MountInfoEntry {
     int mountId = -1;
     int parentId = -1;
-    QByteArray dev;
-    QByteArray fsRoot;
     QString mountPoint;
     QByteArray fsType;
-    QByteArray source;
 };
 
 // Single-pass octal unescaping for /proc/self/mountinfo path fields (\040,
@@ -2072,8 +2076,7 @@ QVector<MountInfoEntry> parseReachableMountInfo(const QByteArray &mountInfo) {
         const QString mountPoint = QDir::cleanPath(QFile::decodeName(unescapeMountInfoField(fields[4])));
         if (mountPoint.isEmpty() || !mountPoint.startsWith(QLatin1Char('/')))
             continue;
-        entries.push_back({mountId, parentId, fields[2], unescapeMountInfoField(fields[3]), mountPoint,
-                           fields[sep + 1], unescapeMountInfoField(fields[sep + 2])});
+        entries.push_back({mountId, parentId, mountPoint, fields[sep + 1]});
     }
 
     QHash<int, int> indexById;
@@ -2197,18 +2200,10 @@ bool isMountPoint(const QString &top) {
 
 QStringList FileOps::trashMountsFromMountInfo(const QByteArray &mountInfo) {
     QStringList mounts;
-    QSet<QString> seenPaths;
-    QSet<std::pair<QByteArray, QByteArray>> seenBacking;
-    for (const MountInfoEntry &entry : parseReachableMountInfo(mountInfo)) {
-        if (isSkippedTrashMount(entry.mountPoint, entry.fsType))
-            continue;
-        const std::pair<QByteArray, QByteArray> backing{entry.dev, entry.fsRoot};
-        if (seenPaths.contains(entry.mountPoint) || seenBacking.contains(backing))
-            continue;
-        seenPaths.insert(entry.mountPoint);
-        seenBacking.insert(backing);
-        mounts << entry.mountPoint;
-    }
+    // Check aliases too. The first path to a mount may be inaccessible.
+    for (const MountInfoEntry &entry : parseReachableMountInfo(mountInfo))
+        if (!isSkippedTrashMount(entry.mountPoint, entry.fsType))
+            mounts << entry.mountPoint;
     return mounts;
 }
 
