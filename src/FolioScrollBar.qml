@@ -6,7 +6,6 @@ import QtQuick.Controls
 ScrollBar {
     id: bar
 
-    readonly property bool verticalBar: orientation === Qt.Vertical
     readonly property bool scrollable: size > 0 && size < 1
     readonly property bool expanded: hovered || pressed
     property bool scrolled: false
@@ -15,8 +14,8 @@ ScrollBar {
     interactive: true
     hoverEnabled: true
     visible: policy !== ScrollBar.AlwaysOff && scrollable
-    padding: verticalBar ? 2 : 1
-    minimumSize: Math.min(0.5, 24 / Math.max(1, verticalBar ? height : width))
+    padding: vertical ? 2 : 1
+    minimumSize: Math.min(0.5, 24 / Math.max(1, vertical ? height : width))
 
     Timer {
         id: hideTimer
@@ -38,16 +37,16 @@ ScrollBar {
     }
 
     contentItem: Item {
-        implicitWidth: bar.verticalBar ? 8 : 6
-        implicitHeight: bar.verticalBar ? 8 : 6
-        visible: bar.scrollable && (bar.policy === ScrollBar.AlwaysOn || bar.active || bar.hovered || bar.pressed || bar.scrolled)
+        implicitWidth: bar.vertical ? 8 : 6
+        implicitHeight: bar.vertical ? 8 : 6
+        visible: bar.policy === ScrollBar.AlwaysOn || bar.active || bar.expanded || bar.scrolled
 
         Rectangle {
-            x: bar.verticalBar ? (bar.mirrored ? 0 : parent.width - width) : 0
-            y: bar.verticalBar ? 0 : parent.height - height
-            width: bar.verticalBar ? (bar.expanded ? 6 : 4) : parent.width
-            height: bar.verticalBar ? parent.height : (bar.expanded ? 6 : 4)
-            radius: Math.min((bar.verticalBar ? width : height) / 2, theme.radius)
+            x: bar.vertical ? (bar.mirrored ? 0 : parent.width - width) : 0
+            y: bar.vertical ? 0 : parent.height - height
+            width: bar.vertical ? (bar.expanded ? 6 : 4) : parent.width
+            height: bar.vertical ? parent.height : (bar.expanded ? 6 : 4)
+            radius: Math.min((bar.vertical ? width : height) / 2, theme.radius)
             color: Qt.alpha(theme.foreground, bar.pressed ? 0.5 : bar.hovered ? 0.38 : 0.28)
         }
     }
