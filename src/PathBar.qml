@@ -141,22 +141,13 @@ Rectangle {
             placeholderText: qsTr("A folder, or a server's address like sftp://host/")
             // Accept Return/Enter directly so the key cannot bubble past the
             // field after committing the typed path.
-            Keys.onReturnPressed: (event) => {
-                if (inputMethodComposing || (event.modifiers & (Qt.AltModifier | Qt.MetaModifier))) {
-                    event.accepted = false
-                    return
-                }
-                event.accepted = true
-                bar.commitPath()
+            function commitKey(event) {
+                event.accepted = !inputMethodComposing && !(event.modifiers & (Qt.AltModifier | Qt.MetaModifier))
+                if (event.accepted)
+                    bar.commitPath()
             }
-            Keys.onEnterPressed: (event) => {
-                if (inputMethodComposing || (event.modifiers & (Qt.AltModifier | Qt.MetaModifier))) {
-                    event.accepted = false
-                    return
-                }
-                event.accepted = true
-                bar.commitPath()
-            }
+            Keys.onReturnPressed: (event) => commitKey(event)
+            Keys.onEnterPressed: (event) => commitKey(event)
             Keys.onEscapePressed: bar.stopEditing()
             Keys.onTabPressed: {
                 text = backend.completePath(text)
