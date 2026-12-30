@@ -8,7 +8,6 @@ ScrollBar {
 
     readonly property bool scrollable: size > 0 && size < 1
     readonly property bool expanded: hovered || pressed
-    property bool scrolled: false
 
     z: 1
     interactive: true
@@ -17,29 +16,14 @@ ScrollBar {
     padding: vertical ? 2 : 1
     minimumSize: Math.min(0.5, 24 / Math.max(1, vertical ? height : width))
 
-    Timer {
-        id: hideTimer
-        interval: 800
-        onTriggered: bar.scrolled = false
-    }
-
-    onPositionChanged: {
-        if (visible) {
-            scrolled = true
-            hideTimer.restart()
-        }
-    }
-    onVisibleChanged: {
-        if (!visible) {
-            hideTimer.stop()
-            scrolled = false
-        }
-    }
+    Timer { id: hideTimer; interval: 800 }
+    onPositionChanged: if (visible) hideTimer.restart()
+    onVisibleChanged: if (!visible) hideTimer.stop()
 
     contentItem: Item {
         implicitWidth: bar.vertical ? 8 : 6
         implicitHeight: bar.vertical ? 8 : 6
-        visible: bar.policy === ScrollBar.AlwaysOn || bar.active || bar.expanded || bar.scrolled
+        visible: bar.policy === ScrollBar.AlwaysOn || bar.active || bar.expanded || hideTimer.running
 
         Rectangle {
             x: bar.vertical ? (bar.mirrored ? 0 : parent.width - width) : 0

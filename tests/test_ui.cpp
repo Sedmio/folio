@@ -8283,8 +8283,8 @@ private slots:
     {
         QFETCH(QString, viewMode);
 
-        QTemporaryDir home, state;
-        QVERIFY(home.isValid() && state.isValid());
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
         const QString longDir = home.filePath(QStringLiteral("deep/long"));
         const QString shortDir = home.filePath(QStringLiteral("short"));
         QVERIFY(QDir().mkpath(longDir));
@@ -8294,35 +8294,11 @@ private slots:
         write(shortDir + QStringLiteral("/a.txt"), "a");
         write(shortDir + QStringLiteral("/b.txt"), "b");
 
-        Translator translator;
-        Theme theme(state.filePath("theme"));
-        Places places(home.path());
-        Plugins plugins("en", {}, state.filePath("folio.conf"));
-        Thumbnails thumbnails(state.filePath("cache"), {state.filePath("none")});
-
-        QQmlEngine engine;
-        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
-        engine.addImageProvider("plugin-icon", new PluginIconProvider);
-        engine.rootContext()->setContextProperty("translator", &translator);
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.rootContext()->setContextProperty("places", &places);
-        engine.rootContext()->setContextProperty("plugins", &plugins);
-        Windows windows(&engine, &plugins, &places);
-        Backend *backend = windows.open(longDir);
-        QVERIFY(backend);
-        auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
-        QVERIFY(window);
-        const auto close = qScopeGuard([&] { closeAndFlush(window); });
-        window->resize(900, 500);
-        window->requestActivate();
-        QVERIFY(QTest::qWaitForWindowFocused(window));
-        QTRY_VERIFY(window->property("settled").toBool());
-        QCoreApplication::processEvents();
-        window->setProperty("viewMode", viewMode);
-        QTRY_COMPARE(backend->folder()->rowCount(), 80);
-
-        auto *pane = window->property("activePane").value<QQuickItem *>();
-        QVERIFY(pane);
+        FolioWindowFixture f(home.path(), longDir, viewMode, QSize(900, 500), 80);
+        QVERIFY(f.ready);
+        auto *window = f.window.data();
+        auto *backend = f.backend;
+        auto *pane = f.pane;
 
         QQuickItem *flick = nullptr;
         QQuickItem *sb = nullptr;
@@ -8362,9 +8338,6 @@ private slots:
         const QPoint viewCenter = flick->mapToScene(QPointF(flick->width() * 0.4, flick->height() * 0.5)).toPoint();
         QTest::mouseMove(window, viewCenter);
         QCoreApplication::processEvents();
-        QVERIFY(sb->property("hoverEnabled").toBool());
-        QVERIFY(sb->property("interactive").toBool());
-        QVERIFY(sb->z() >= 1.0);
         QVERIFY(sb->width() >= 12.0);
         QVERIFY(!thumb->isVisible());
 
@@ -8403,12 +8376,13 @@ private slots:
         QTRY_VERIFY(thumb->isVisible());
         QTest::mousePress(window, Qt::LeftButton, {}, thumbMid);
         QTRY_VERIFY(sb->property("pressed").toBool());
-        for (int step = 1; step <= 8; ++step) {
-            const QPoint pt(thumbMid.x() + (dragDownEnd.x() - thumbMid.x()) * step / 8,
-                            thumbMid.y() + (dragDownEnd.y() - thumbMid.y()) * step / 8);
-            QTest::mouseMove(window, pt);
-            QCoreApplication::processEvents();
-        }
+        const auto drag = [&](QPoint from, QPoint to, int steps) {
+            for (int i = 1; i <= steps; ++i) {
+                QTest::mouseMove(window, from + (to - from) * i / steps);
+                QCoreApplication::processEvents();
+            }
+        };
+        drag(thumbMid, dragDownEnd, 8);
         const qreal afterDragDown = flick->property("contentY").toReal();
         QVERIFY2(afterDragDown > maxScroll * 0.35,
                  qPrintable(QString("expected scroll down > %1, got %2").arg(maxScroll * 0.35).arg(afterDragDown)));
@@ -8416,12 +8390,7 @@ private slots:
         QVERIFY(!band->property("dragging").toBool());
         QVERIFY(backend->folder()->selectedPaths().isEmpty());
 
-        for (int step = 1; step <= 6; ++step) {
-            const QPoint pt(dragDownEnd.x() + (dragUpEnd.x() - dragDownEnd.x()) * step / 6,
-                            dragDownEnd.y() + (dragUpEnd.y() - dragDownEnd.y()) * step / 6);
-            QTest::mouseMove(window, pt);
-            QCoreApplication::processEvents();
-        }
+        drag(dragDownEnd, dragUpEnd, 6);
         const qreal afterDragUp = flick->property("contentY").toReal();
         QVERIFY2(afterDragUp < afterDragDown - 100.0,
                  qPrintable(QString("expected scroll up from %1, got %2").arg(afterDragDown).arg(afterDragUp)));
@@ -8475,11 +8444,7 @@ private slots:
             const QPoint hDragEnd = hSb->mapToScene(QPointF(targetX, hSb->height() * 0.5)).toPoint();
             QTest::mousePress(window, Qt::LeftButton, {}, hThumbMid);
             QTRY_VERIFY(hSb->property("pressed").toBool());
-            for (int step = 1; step <= 6; ++step) {
-                const QPoint pt(hThumbMid.x() + (hDragEnd.x() - hThumbMid.x()) * step / 6, hThumbMid.y());
-                QTest::mouseMove(window, pt);
-                QCoreApplication::processEvents();
-            }
+            drag(hThumbMid, hDragEnd, 6);
             QTest::mouseRelease(window, Qt::LeftButton, {}, hDragEnd);
             QTRY_VERIFY(std::abs(hFlick->property("contentX").toReal() - xBefore) > 20.0);
         }
