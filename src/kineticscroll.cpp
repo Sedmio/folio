@@ -196,26 +196,16 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
     // Touchpad gesture start/update: stop any active coast we started so
     // touching the pad arrests motion immediately, track velocity, and let Qt
     // Quick handle 1:1 finger movement natively.
-    if (phase == Qt::ScrollBegin) {
+    if (phase == Qt::ScrollBegin || phase == Qt::ScrollUpdate
+        || (phase == Qt::NoScrollPhase && !we->pixelDelta().isNull())) {
         stopWheelAnimation();
         m_duplicateScrollEndTimestamp.reset();
         if (m_coasting) {
             m_coasting = false;
             QMetaObject::invokeMethod(m_target, "cancelFlick");
         }
-        m_samples.clear();
-        if (!we->pixelDelta().isNull())
-            recordSample(now, QPointF(we->pixelDelta()));
-        return false;
-    }
-
-    if (phase == Qt::ScrollUpdate || (phase == Qt::NoScrollPhase && !we->pixelDelta().isNull())) {
-        stopWheelAnimation();
-        m_duplicateScrollEndTimestamp.reset();
-        if (m_coasting) {
-            m_coasting = false;
-            QMetaObject::invokeMethod(m_target, "cancelFlick");
-        }
+        if (phase == Qt::ScrollBegin)
+            m_samples.clear();
         if (!we->pixelDelta().isNull())
             recordSample(now, QPointF(we->pixelDelta()));
         return false;

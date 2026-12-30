@@ -5575,9 +5575,8 @@ private slots:
 
     void kineticScrollClearsDragStateOnScrollEnd()
     {
-        QQmlEngine engine;
-        QQmlComponent component(&engine);
-        component.setData(R"(
+        QmlTestHost host(nullptr, false);
+        QVERIFY2(host.loadData(R"(
             import QtQuick
             import QtQuick.Controls
             import Folio 1.0
@@ -5609,13 +5608,9 @@ private slots:
                     }
                 }
             }
-        )", QUrl("file:///KineticScrollEndStateTest.qml"));
-        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
-        std::unique_ptr<QObject> root(component.create());
-        QVERIFY(root);
-        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        )", QUrl("file:///KineticScrollEndStateTest.qml")), qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
         QVERIFY(window);
-        QVERIFY(QTest::qWaitForWindowExposed(window));
         auto *outer = window->findChild<QQuickItem *>("outer");
         auto *inner = window->findChild<QQuickItem *>("inner");
         auto *vbar = window->findChild<QQuickItem *>("vbar");
@@ -5733,11 +5728,10 @@ private slots:
 
     void kineticScrollHandlesDuplicateWaylandScrollEnd()
     {
-        QQmlEngine engine;
-        QQmlComponent component(&engine);
-        component.setData(R"(
+        QmlTestHost host(nullptr, false);
+        host.setContextProperty("theme", QVariantMap{{"radius", 0}, {"foreground", QColor(Qt::white)}});
+        QVERIFY2(host.loadData(R"(
             import QtQuick
-            import QtQuick.Controls
             import Folio 1.0
             Window {
                 width: 300; height: 200; visible: true
@@ -5752,31 +5746,19 @@ private slots:
                     flickDeceleration: 1800
                     maximumFlickVelocity: 5000
                     KineticScroll { target: outer; horizontal: true }
-                    ListView {
+                    FileListView {
                         id: inner
                         objectName: "inner"
                         x: 1500
                         width: 300; height: parent.height
                         model: 400
-                        acceptedButtons: Qt.NoButton
-                        boundsBehavior: Flickable.StopAtBounds
-                        flickDeceleration: 1800
-                        maximumFlickVelocity: 5000
-                        cacheBuffer: 0
-                        reuseItems: true
                         delegate: Item { width: inner.width; height: 28 }
-                        KineticScroll { target: inner }
-                        ScrollBar.vertical: ScrollBar { objectName: "vbar" }
                     }
                 }
             }
-        )", QUrl("file:///KineticScrollDuplicateScrollEndTest.qml"));
-        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
-        std::unique_ptr<QObject> root(component.create());
-        QVERIFY(root);
-        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        )", QUrl::fromLocalFile(sourceFolder() + "/KineticScrollDuplicateScrollEndTest.qml")), qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
         QVERIFY(window);
-        QVERIFY(QTest::qWaitForWindowExposed(window));
         auto *outer = window->findChild<QQuickItem *>("outer");
         auto *inner = window->findChild<QQuickItem *>("inner");
         QVERIFY(outer && inner);
