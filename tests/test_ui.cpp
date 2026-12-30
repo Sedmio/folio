@@ -8272,16 +8272,10 @@ private slots:
     {
         QTemporaryDir home;
         QVERIFY(home.isValid());
-        const QString dirA = home.filePath("a");
         const QString dirB = home.filePath("a/b");
         const QString dirC = home.filePath("a/b/c");
-        const QString dirSub = home.filePath("a/b/c/sub");
-        QVERIFY(QDir().mkpath(dirSub));
-        write(home.filePath("root.txt"), "r");
-        write(dirA + "/a.txt", "a");
-        write(dirB + "/b.txt", "b");
+        QVERIFY(QDir().mkpath(dirC + "/sub"));
         write(dirC + "/leaf.txt", "c");
-        write(dirSub + "/deep.txt", "d");
 
         QTest::failOnWarning(QRegularExpression(
             QStringLiteral("QQmlVMEMetaObject|TypeError|ReferenceError|delayed function evaluation")));
@@ -8306,25 +8300,22 @@ private slots:
         theme->insert("fontSize", 13);
         theme->insert("light", false);
 
-        QQmlEngine engine;
-        engine.rootContext()->setContextProperty("theme", theme.get());
-        engine.rootContext()->setContextProperty("translator", &translator);
-        engine.rootContext()->setContextProperty("backend", &backend);
-        engine.rootContext()->setContextProperty("fileOps", &fileOps);
-        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", home.path()}});
-        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
-        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
-        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        QmlTestHost host(&thumbnails, false);
+        host.setContextProperty("theme", theme.get());
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", home.path()}});
+        host.setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
 
-        QQmlComponent component(&engine);
-        component.setData(R"(
+        QVERIFY2(host.loadData(R"(
             import QtQuick
             Window {
                 id: win
                 width: 600
                 height: 500
                 visible: true
-                property bool switchOnStartup: false
                 property bool mirrored: false
                 property string viewMode: "columns"
                 property alias folderView: view.item
@@ -8338,23 +8329,13 @@ private slots:
                         source: win.viewMode === "list" ? "FolderList.qml" : "FolderColumns.qml"
                     }
                 }
-                Component.onCompleted: if (switchOnStartup) win.viewMode = "list"
+                Component.onCompleted: win.viewMode = "list"
             }
-        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsDelayedRevealTest.qml"));
+        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsDelayedRevealTest.qml")), qPrintable(host.lastError));
 
-        // Restoring a saved list view replaces the columns before their queued reveal runs.
-        {
-            std::unique_ptr<QObject> startup(component.createWithInitialProperties({{"switchOnStartup", true}}));
-            QVERIFY2(startup, qPrintable(component.errorString()));
-            QCOMPARE(startup->property("viewMode").toString(), QStringLiteral("list"));
-            QTest::qWait(20);
-        }
-
-        std::unique_ptr<QObject> root(component.create());
-        QVERIFY2(root, qPrintable(component.errorString()));
-        auto *window = qobject_cast<QQuickWindow *>(root.get());
-        QVERIFY(window);
-        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *root = host.root.get();
+        QCOMPARE(root->property("viewMode").toString(), QStringLiteral("list"));
+        QVERIFY(root->setProperty("viewMode", QStringLiteral("columns")));
         auto *columns = root->property("folderView").value<QQuickItem *>();
         QVERIFY(columns);
 
