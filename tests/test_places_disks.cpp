@@ -310,10 +310,22 @@ private slots:
                  QFileInfo(home.filePath(".config/folio/icons/explicit.svg")).canonicalFilePath());
 
         // Case-colliding sibling folders only match exact names, never crossing over
+        // (including distinct display labels like "Work" and "WORK", and lowercase drop-in SVGs).
+        QDir(home.path()).mkpath("WORK");
+        QDir(home.path()).mkpath("LowerSvg");
+        QDir(home.path()).mkpath("LOWERSVG");
+        write(home.filePath(".config/folio/icons/lowersvg.svg"), tinySvg);
+        places.refresh();
+        QCOMPARE(iconFor(places.places(), "Work"), QString("briefcase"));
+        QCOMPARE(iconFor(places.places(), "WORK"), QString("folder"));
+        QCOMPARE(iconFor(places.places(), "LowerSvg"), QString("folder"));
+        QCOMPARE(iconFor(places.places(), "LOWERSVG"), QString("folder"));
+
         QDir(home.path()).mkpath("work");
         places.refresh();
         QCOMPARE(iconFor(places.places(), "Work"), QString("briefcase"));
         QCOMPARE(iconFor(places.places(), "work"), QString("folder"));
+        QCOMPARE(iconFor(places.places(), "WORK"), QString("folder"));
     }
 
     void importingPinsReportsWhenFolioCannotSaveThem()

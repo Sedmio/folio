@@ -478,15 +478,18 @@ void Places::refreshPlaces() {
     // Capitalize home folders unless two visible ones would share a label
     // (e.g. Work and work), in which case keep their exact names.
     QHash<QString, int> labelCounts;
-    for (const QString &name : names)
+    QHash<QString, int> lowerNameCounts;
+    for (const QString &name : names) {
         ++labelCounts[homeName(name)];
+        ++lowerNameCounts[name.toLower()];
+    }
     const CustomFolderIcons customIcons = readCustomIconsFile(iconsConfigPath(), m_home);
     const QString iconsDir = iconsDirPath();
     for (const QString &name : names) {
         const QString path = m_home + "/" + name;
         const QString label = homeName(name);
-        const bool caseCollision = labelCounts.value(label) > 1;
-        add(caseCollision ? name : label, path,
+        const bool caseCollision = lowerNameCounts.value(name.toLower()) > 1;
+        add(labelCounts.value(label) > 1 ? name : label, path,
             resolveFolderIcon(path, name, true, caseCollision, icons, customIcons, iconsDir, m_home));
     }
 
