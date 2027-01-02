@@ -216,17 +216,20 @@ Item {
             dragPicture.capture(artBox)
     }
 
-    // Dragging hands the file to whatever it lands on as a URI list: the
-    // sidebar pins a folder, other apps get the file. The window carries
-    // the drag (see FileDrag).
-    // Presses take only the picture and name, the area the band hits (see
-    // FolderGrid): the padding around them is empty space to start a band.
-    Item {
-        x: 14
-        y: 12
-        width: tile.width - 28
-        height: tile.height - 24
+    readonly property real paintedLabelWidth: Math.max(0, Math.min(label.contentWidth, label.width))
+    readonly property real labelHitX: label.x + (label.width - paintedLabelWidth) / 2
+    readonly property real labelHitHeight: Math.max(0, label.contentHeight)
 
+    function hitsItem(x, y) {
+        const inArt = x >= artBox.x && x <= artBox.x + artBox.width
+                   && y >= artBox.y && y <= artBox.y + artBox.height
+        const inLabel = paintedLabelWidth > 0 && labelHitHeight > 0
+                     && x >= labelHitX && x <= labelHitX + paintedLabelWidth
+                     && y >= label.y && y <= label.y + labelHitHeight
+        return inArt || inLabel
+    }
+
+    component TileHit: Item {
         // A plugin's item isn't a file to hand anywhere.
         DragHandler {
             target: null
@@ -243,6 +246,24 @@ Item {
             onTapped: tile.clicked(tap.point.modifiers)
             onDoubleTapped: if (tap.point.modifiers === Qt.NoModifier) tile.activated()
         }
+    }
+
+    // Dragging hands the file to whatever it lands on as a URI list: the
+    // sidebar pins a folder, other apps get the file. The window carries
+    // the drag (see FileDrag).
+    // Only the visible picture and painted name pick up the tile; the blank
+    // space beside the picture or name starts a rubber band.
+    TileHit {
+        x: artBox.x
+        y: artBox.y
+        width: artBox.width
+        height: artBox.height
+    }
+    TileHit {
+        x: tile.labelHitX
+        y: label.y
+        width: tile.paintedLabelWidth
+        height: tile.labelHitHeight
     }
 
     // A folder's outline: a card with a tab on its top left edge, drawn as
