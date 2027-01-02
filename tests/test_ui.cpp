@@ -7,6 +7,7 @@
 #include <QPainter>
 #include <QQmlPropertyMap>
 #include <QSignalSpy>
+#include <QStyleHints>
 
 #include <algorithm>
 #include <cmath>
@@ -3523,6 +3524,18 @@ private slots:
 
             // Stationary double-click on blank trailing space of row 0 ("a_sub") still opens it.
             QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTRY_COMPARE(f.backend->path(), dir.filePath("a_sub"));
+
+            // Second press starting within the double-click interval but held past
+            // it before releasing stationary still opens the row instead of expiring.
+            f.backend->navigate(dir.path());
+            QTRY_COMPARE(f.backend->path(), dir.path());
+            QTRY_COMPARE(f.backend->folder()->count(), 21);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 1);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
             QTRY_COMPARE(f.backend->path(), dir.filePath("a_sub"));
             closeAndFlush(window);
         }

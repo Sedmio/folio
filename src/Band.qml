@@ -50,6 +50,7 @@ MouseArea {
     property bool adding: false
     property int pressedItem: -1
     property string pressedItemPath: ""
+    property bool pressedBlankDouble: false
     property string lastBlankPath: ""
     property real lastBlankAt: 0
     property point lastBlankPos: Qt.point(0, 0)
@@ -63,6 +64,7 @@ MouseArea {
             band.dragging = false
             band.pressedItem = -1
             band.pressedItemPath = ""
+            band.pressedBlankDouble = false
             band.lastBlankPath = ""
             band.lastBlankAt = 0
         }
@@ -70,6 +72,7 @@ MouseArea {
             // Invalidate prior blank-click target when another handler (row
             // TapHandler, keyboard navigation) changes selection in between.
             if (!band.handlingBlankTap) {
+                band.pressedBlankDouble = false
                 band.lastBlankPath = ""
                 band.lastBlankAt = 0
             }
@@ -92,16 +95,12 @@ MouseArea {
             : hit(rectOf(i), Qt.rect(vx, vy, 0, 0)))
     }
 
-    function handleBlankTap(item, modifiers, scenePos) {
+    function handleBlankTap(item, modifiers, scenePos, isDouble) {
         const now = Date.now()
         const path = item.path !== undefined ? item.path : ""
-        const sameBlank = path !== "" && path === lastBlankPath
-            && (now - lastBlankAt) <= Qt.styleHints.mouseDoubleClickInterval
-            && Math.hypot(scenePos.x - lastBlankPos.x, scenePos.y - lastBlankPos.y)
-                <= Math.max(Qt.styleHints.mouseDoubleClickDistance, 1)
         handlingBlankTap = true
         try {
-            if (modifiers === Qt.NoModifier && sameBlank && item.activateBlank) {
+            if (modifiers === Qt.NoModifier && isDouble && item.activateBlank) {
                 lastBlankPath = ""
                 lastBlankAt = 0
                 item.activateBlank(scenePos)
@@ -116,7 +115,7 @@ MouseArea {
         }
     }
 
-    function beginPress(mouse) {
+    function beginPress(mouse, fromDoubleClick) {
         const vx = mouse.x - marginLeft
         // Presses on an item's drag area belong to the item (select, drag it away);
         // blank space on a row, tile padding, and view margins start a band.
@@ -131,6 +130,14 @@ MouseArea {
         const blankDelegate = itemHandlesBlankClick && i >= 0 ? view.itemAtIndex(i) : null
         pressedItem = blankDelegate ? i : -1
         pressedItemPath = blankDelegate && blankDelegate.path !== undefined ? blankDelegate.path : ""
+        const pressScene = mapToItem(null, mouse.x, mouse.y)
+        const now = Date.now()
+        const sameBlankPress = pressedItemPath !== "" && pressedItemPath === lastBlankPath
+            && mouse.modifiers === Qt.NoModifier
+            && Math.hypot(pressScene.x - lastBlankPos.x, pressScene.y - lastBlankPos.y)
+                <= Math.max(Qt.styleHints.mouseDoubleClickDistance, 1)
+        pressedBlankDouble = sameBlankPress
+            && (fromDoubleClick || (now - lastBlankAt) <= Qt.styleHints.mouseDoubleClickInterval)
         start = Qt.point(vx, mouse.y)
         end = start
         dragging = false
@@ -142,14 +149,23 @@ MouseArea {
                     before.push(j)
     }
 
-    onPressed: (mouse) => beginPress(mouse)
+    onPressed: (mouse) => beginPress(mouse, false)
     // Qt delivers MouseButtonDblClick on the second press (sometimes without a
     // preceding MouseButtonPress on synthetic/X11 events). Initialize press state
     // if needed without activating on press, so dragging immediately after a
     // click draws a rubber band while releasing without dragging activates.
     onDoubleClicked: (mouse) => {
-        if (!active)
-            beginPress(mouse)
+        if (!active) {
+            beginPress(mouse, true)
+            return
+        }
+        if (!dragging && pressedItem >= 0 && pressedItemPath !== ""
+                && pressedItemPath === lastBlankPath && mouse.modifiers === Qt.NoModifier) {
+            const pressScene = mapToItem(null, mouse.x, mouse.y)
+            if (Math.hypot(pressScene.x - lastBlankPos.x, pressScene.y - lastBlankPos.y)
+                    <= Math.max(Qt.styleHints.mouseDoubleClickDistance, 1))
+                pressedBlankDouble = true
+        }
     }
     onPositionChanged: (mouse) => {
         if (!active)
@@ -159,6 +175,7 @@ MouseArea {
         if (!dragging && Math.abs(end.x - start.x) + Math.abs(end.y - start.y) < 6)
             return
         dragging = true
+        pressedBlankDouble = false
         lastBlankPath = ""
         lastBlankAt = 0
         const area = Qt.rect(Math.min(start.x, end.x), Math.min(start.y, end.y),
@@ -188,13 +205,15 @@ MouseArea {
         const wasDragging = dragging
         const itemIndex = pressedItem
         const itemPath = pressedItemPath
+        const wasDouble = pressedBlankDouble
         dragging = false
         pressedItem = -1
         pressedItemPath = ""
+        pressedBlankDouble = false
         if (!wasDragging && itemIndex >= 0) {
             const item = view.itemAtIndex(itemIndex)
             if (item && item.clickBlank && (itemPath === "" || item.path === itemPath))
-                handleBlankTap(item, mouse.modifiers, mapToItem(null, mouse.x, mouse.y))
+                handleBlankTap(item, mouse.modifiers, mapToItem(null, mouse.x, mouse.y), wasDouble)
             return
         }
         lastBlankPath = ""
@@ -219,6 +238,7 @@ MouseArea {
         active = false
         pressedItem = -1
         pressedItemPath = ""
+        pressedBlankDouble = false
         lastBlankPath = ""
         lastBlankAt = 0
         if (!ownsSelection && dragging)
