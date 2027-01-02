@@ -1669,8 +1669,8 @@ static bool recordRecentLocked(const QString &target, const QDateTime &openedAt,
             return false;
     } else {
         existing = readRecentBookmarks(desktopSource);
-        stripPrivateBookmarks(existing, privateFolders);
     }
+    stripPrivateBookmarks(existing, privateFolders);
 
     // Reopening a file always replaces its previous entry (even if future-dated),
     // while keeping every other entry's original timestamp intact.

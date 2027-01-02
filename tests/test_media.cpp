@@ -194,16 +194,39 @@ private slots:
             QVERIFY(!imported.contains("doc.png"));
         }
 
-        // Read-only fallback to desktop history still hides private paths.
+        // Pre-existing private paths already in Folio's XBEL are also stripped
+        // from disk the next time a public file is recorded.
+        {
+            const QString dataDir = dir.filePath("data-existing");
+            QVERIFY(QDir().mkpath(dataDir + "/folio"));
+            QFile preExisting(dataDir + "/folio/recently-used.xbel");
+            QVERIFY(preExisting.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            const QByteArray preXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xbel version=\"1.0\">\n"
+                "  <bookmark href=\"" + QUrl::fromLocalFile(inside).toString(QUrl::FullyEncoded).toUtf8()
+                + "\" modified=\"2026-01-01T00:00:00Z\"/>\n"
+                "  <bookmark href=\"" + QUrl::fromLocalFile(outside).toString(QUrl::FullyEncoded).toUtf8()
+                + "\" modified=\"2026-01-01T00:00:00Z\"/>\n</xbel>\n";
+            QCOMPARE(preExisting.write(preXml), preXml.size());
+            preExisting.close();
+            const auto dataHome = dataHomeAt(dataDir);
+            QVERIFY(FolderModel::recordRecent(sibling));
+            QFile updated(FolderModel::recentFile());
+            QVERIFY(updated.open(QIODevice::ReadOnly));
+            const QByteArray onDisk = updated.readAll();
+            QVERIFY(onDisk.contains("public.png"));
+            QVERIFY(onDisk.contains("boxed.png"));
+            QVERIFY(!onDisk.contains("secret.png"));
+        }
+
+        // Fallback to desktop history when Folio's data directory cannot be
+        // created (blocked by a regular file, so it fails even under root /
+        // CAP_DAC_OVERRIDE) still hides private paths.
         {
             const QString dataDir = dir.filePath("data-readonly");
             writeDesktopXbel(dataDir, {inside, vaultFile, sibling});
-            const QString folioDir = dataDir + "/folio";
-            QVERIFY(QDir().mkpath(folioDir));
-            QVERIFY(QFile::setPermissions(folioDir, QFile::ReadOwner | QFile::ExeOwner));
-            const auto restorePerms = qScopeGuard([&] {
-                QFile::setPermissions(folioDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-            });
+            QFile blocker(dataDir + "/folio");
+            QVERIFY(blocker.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            blocker.close();
             const auto dataHome = dataHomeAt(dataDir);
             const auto entries = FolderModel::listRecent(FolderModel::recentFile(), false);
             QVERIFY(!QFileInfo::exists(FolderModel::recentFile()));
