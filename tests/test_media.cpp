@@ -91,12 +91,14 @@ private slots:
         const QString inside = dir.filePath("box/deep/secret.png");
         const QString sibling = dir.filePath("box2/public.png");
         const QString outside = dir.filePath("boxed.png");
+        const QString asyncPublic = dir.filePath("async-public.png");
         const QString vaultFile = dir.filePath("real-vault/doc.png");
         QImage picture(800, 400, QImage::Format_RGB32);
         picture.fill(Qt::red);
         QVERIFY(picture.save(inside));
         QVERIFY(picture.save(sibling));
         QVERIFY(picture.save(outside));
+        QVERIFY(picture.save(asyncPublic));
         QVERIFY(picture.save(vaultFile));
         QVERIFY(QFile::link(dir.filePath("box"), dir.filePath("link-to-box")));
         QVERIFY(QFile::link(dir.filePath("real-vault"), dir.filePath("vault-link")));
@@ -139,22 +141,75 @@ private slots:
         QVERIFY(Thumbnails::isPrivate(QStringLiteral("/any/file.png"), {QStringLiteral("/")}));
         QVERIFY(!Thumbnails::isPrivate(outside, {QStringLiteral("relative/path"), QStringLiteral("   ")}));
 
-        const auto dataHome = dataHomeAt(dir.filePath("data"));
-        QVERIFY(!FolderModel::recordRecent(inside));
-        QVERIFY(!FolderModel::recordRecent(dir.filePath("link-to-box/deep/secret.png")));
-        QVERIFY(!FolderModel::recordRecent(vaultFile));
-        QVERIFY(FolderModel::recordRecent(sibling));
-        // Also cover the async open path used by FileOps::open().
-        FolderModel::recordRecentAsync(inside);
-        FolderModel::recordRecentAsync(outside);
-        QTRY_COMPARE_WITH_TIMEOUT(FolderModel::listRecent(FolderModel::recentFile(), false).size(), 2, 3000);
-        QFile recent(FolderModel::recentFile());
-        QVERIFY(recent.open(QIODevice::ReadOnly));
-        const QByteArray listed = recent.readAll();
-        QVERIFY(listed.contains("boxed.png"));
-        QVERIFY(listed.contains("public.png"));
-        QVERIFY(!listed.contains("secret.png"));
-        QVERIFY(!listed.contains("doc.png"));
+        const auto writeDesktopXbel = [&](const QString &dataDir, const QStringList &paths) {
+            QVERIFY(QDir().mkpath(dataDir));
+            QFile desktop(dataDir + "/recently-used.xbel");
+            QVERIFY(desktop.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QByteArray xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xbel version=\"1.0\">\n";
+            for (const QString &p : paths) {
+                xml += "  <bookmark href=\""
+                    + QUrl::fromLocalFile(p).toString(QUrl::FullyEncoded).toUtf8()
+                    + "\" modified=\"2026-01-01T00:00:00Z\"/>\n";
+            }
+            xml += "</xbel>\n";
+            QCOMPARE(desktop.write(xml), xml.size());
+        };
+
+        // First-use import via recordRecent() strips private paths from desktop history.
+        {
+            const QString dataDir = dir.filePath("data");
+            writeDesktopXbel(dataDir, {inside, vaultFile, outside});
+            const auto dataHome = dataHomeAt(dataDir);
+            QVERIFY(!FolderModel::recordRecent(inside));
+            QVERIFY(!FolderModel::recordRecent(dir.filePath("link-to-box/deep/secret.png")));
+            QVERIFY(!FolderModel::recordRecent(vaultFile));
+            QVERIFY(FolderModel::recordRecent(sibling));
+            // Also cover the async open path used by FileOps::open().
+            FolderModel::recordRecentAsync(inside);
+            FolderModel::recordRecentAsync(asyncPublic);
+            QTRY_COMPARE_WITH_TIMEOUT(FolderModel::listRecent(FolderModel::recentFile(), false).size(), 3, 3000);
+            QFile recent(FolderModel::recentFile());
+            QVERIFY(recent.open(QIODevice::ReadOnly));
+            const QByteArray listed = recent.readAll();
+            QVERIFY(listed.contains("boxed.png"));
+            QVERIFY(listed.contains("public.png"));
+            QVERIFY(listed.contains("async-public.png"));
+            QVERIFY(!listed.contains("secret.png"));
+            QVERIFY(!listed.contains("doc.png"));
+        }
+
+        // First-use import via listRecent() also strips private paths from desktop history.
+        {
+            const QString dataDir = dir.filePath("data-list-import");
+            writeDesktopXbel(dataDir, {inside, dir.filePath("link-to-box/deep/secret.png"), vaultFile, outside});
+            const auto dataHome = dataHomeAt(dataDir);
+            const auto entries = FolderModel::listRecent(FolderModel::recentFile(), false);
+            QCOMPARE(entries.size(), 1);
+            QCOMPARE(entries.first().path, outside);
+            QFile recent(FolderModel::recentFile());
+            QVERIFY(recent.open(QIODevice::ReadOnly));
+            const QByteArray imported = recent.readAll();
+            QVERIFY(imported.contains("boxed.png"));
+            QVERIFY(!imported.contains("secret.png"));
+            QVERIFY(!imported.contains("doc.png"));
+        }
+
+        // Read-only fallback to desktop history still hides private paths.
+        {
+            const QString dataDir = dir.filePath("data-readonly");
+            writeDesktopXbel(dataDir, {inside, vaultFile, sibling});
+            const QString folioDir = dataDir + "/folio";
+            QVERIFY(QDir().mkpath(folioDir));
+            QVERIFY(QFile::setPermissions(folioDir, QFile::ReadOwner | QFile::ExeOwner));
+            const auto restorePerms = qScopeGuard([&] {
+                QFile::setPermissions(folioDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            });
+            const auto dataHome = dataHomeAt(dataDir);
+            const auto entries = FolderModel::listRecent(FolderModel::recentFile(), false);
+            QVERIFY(!QFileInfo::exists(FolderModel::recentFile()));
+            QCOMPARE(entries.size(), 1);
+            QCOMPARE(entries.first().path, sibling);
+        }
 
         // Real INI format parsing: hand-edited comma-separated privateFolders in folio.conf.
         {

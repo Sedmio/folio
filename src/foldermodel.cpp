@@ -1559,10 +1559,19 @@ static QThreadPool &recentWriterPool() {
     return *pool;
 }
 
+static void stripPrivateBookmarks(QVector<RecentBookmark> &bookmarks, const QStringList &privateFolders) {
+    if (privateFolders.isEmpty())
+        return;
+    bookmarks.removeIf([&](const RecentBookmark &b) {
+        return Thumbnails::isPrivate(b.path, privateFolders);
+    });
+}
+
 // Recents are stored in Folio's own XBEL file. On first use, existing
 // desktop history is imported without changing its source.
 QVector<FolderModel::Entry> FolderModel::listRecent(const QString &xbel, bool showHidden, int limit,
                                                     const std::function<bool()> &stop) {
+    const QStringList privateFolders = Thumbnails::configuredPrivateFolders();
     // Adopt the desktop's existing history once, then keep Folio's history
     // independent. The source remains untouched for other applications.
     QString source = xbel;
@@ -1570,9 +1579,11 @@ QVector<FolderModel::Entry> FolderModel::listRecent(const QString &xbel, bool sh
         if (stop && stop())
             return {};
         QLockFile lock(xbel + QStringLiteral(".lock"));
-        if (lockRecentFile(xbel, lock) && !QFileInfo::exists(xbel))
-            writeRecentBookmarks(xbel, uniqueRecentBookmarks(readRecentBookmarks(desktopRecentFile()),
-                                                             maxStoredRecentBookmarks));
+        if (lockRecentFile(xbel, lock) && !QFileInfo::exists(xbel)) {
+            QVector<RecentBookmark> imported = readRecentBookmarks(desktopRecentFile());
+            stripPrivateBookmarks(imported, privateFolders);
+            writeRecentBookmarks(xbel, uniqueRecentBookmarks(imported, maxStoredRecentBookmarks));
+        }
         // If Folio's data directory isn't writable, still show the desktop history.
         if (!QFileInfo::exists(xbel))
             source = desktopRecentFile();
@@ -1586,6 +1597,8 @@ QVector<FolderModel::Entry> FolderModel::listRecent(const QString &xbel, bool sh
         // Each check can wait on a slow drive, so leaving Recents stops it.
         if (stop && stop())
             break;
+        if (!privateFolders.isEmpty() && Thumbnails::isPrivate(bookmark.path, privateFolders))
+            continue;
         const QFileInfo info(bookmark.path);
         if (seen.contains(bookmark.path) || !info.exists() || (!showHidden && info.fileName().startsWith('.')))
             continue;
@@ -1633,7 +1646,8 @@ static bool recordRecentLocked(const QString &target, const QDateTime &openedAt,
     if (seq > 0 && pathSeqs.value(pathKey, 0) >= seq)
         return false;
 
-    if (Thumbnails::isPrivate(target, Thumbnails::configuredPrivateFolders()))
+    const QStringList privateFolders = Thumbnails::configuredPrivateFolders();
+    if (Thumbnails::isPrivate(target, privateFolders))
         return false;
 
     QLockFile lock(filePath + QStringLiteral(".lock"));
@@ -1655,6 +1669,7 @@ static bool recordRecentLocked(const QString &target, const QDateTime &openedAt,
             return false;
     } else {
         existing = readRecentBookmarks(desktopSource);
+        stripPrivateBookmarks(existing, privateFolders);
     }
 
     // Reopening a file always replaces its previous entry (even if future-dated),
