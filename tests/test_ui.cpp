@@ -3509,7 +3509,19 @@ private slots:
             QTRY_COMPARE(f.backend->folder()->selectedCount(), 0);
             QCOMPARE(f.backend->path(), dir.path());
 
-            // Double-click on blank trailing space of row 0 ("a_sub") still opens it.
+            // Click on blank row space followed immediately by a drag (within the
+            // double-click interval) must draw a rubber band, not open the folder.
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 1);
+            const QPoint quickDragEnd = list->mapToScene(QPointF(list->width() * 0.6, 128)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            for (int s = 1; s <= 6; ++s)
+                QTest::mouseMove(window, row0Blank + (quickDragEnd - row0Blank) * s / 6);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, quickDragEnd);
+            QTRY_VERIFY(f.backend->folder()->selectedCount() >= 3);
+            QCOMPARE(f.backend->path(), dir.path());
+
+            // Stationary double-click on blank trailing space of row 0 ("a_sub") still opens it.
             QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
             QTRY_COMPARE(f.backend->path(), dir.filePath("a_sub"));
             closeAndFlush(window);
@@ -3616,6 +3628,42 @@ private slots:
             for (int s = 1; s <= 6; ++s)
                 QTest::mouseMove(window, padStart + (padEnd - padStart) * s / 6);
             QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, padEnd);
+            QTRY_VERIFY(f.backend->folder()->selectedCount() >= 2);
+
+            // Clicking tile 0's visible subtitle ("20 items") selects tile 0 instead
+            // of clearing selection.
+            QQuickItem *subtitleItem = nullptr;
+            for (QQuickItem *child : tile0->childItems()) {
+                if (child->property("text").toString().contains(QStringLiteral("20"))) {
+                    subtitleItem = child;
+                    break;
+                }
+            }
+            QVERIFY(subtitleItem);
+            const QPoint subtitlePt = subtitleItem->mapToScene(
+                QPointF(subtitleItem->width() / 2.0, subtitleItem->height() / 2.0)).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, subtitlePt);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 1);
+            QCOMPARE(f.backend->folder()->selectedPaths().first(), dir.filePath("a_sub"));
+
+            // Blank strip inside artBox beside narrow/portrait artwork (tile 1 is a
+            // text file with 66x92 page stand-in inside 128x92 artBox) starts a band.
+            f.backend->folder()->clearSelection();
+            QQuickItem *tile1 = nullptr;
+            QTRY_VERIFY(([&] {
+                QMetaObject::invokeMethod(grid, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, tile1), Q_ARG(int, 1));
+                return tile1 != nullptr;
+            }()));
+            QQuickItem *artBox1 = tile1->findChild<QQuickItem *>("picture");
+            QVERIFY(artBox1);
+            const qreal artHitX1 = tile1->property("artHitX").toReal();
+            QVERIFY(artHitX1 > artBox1->x() + 10.0);
+            const QPoint narrowStripStart = tile1->mapToScene(QPointF(artBox1->x() + 4.0, artBox1->y() + 30.0)).toPoint();
+            const QPoint narrowStripEnd = grid->mapToScene(QPointF(cellW * 2.5, 120)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, narrowStripStart);
+            for (int s = 1; s <= 6; ++s)
+                QTest::mouseMove(window, narrowStripStart + (narrowStripEnd - narrowStripStart) * s / 6);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, narrowStripEnd);
             QTRY_VERIFY(f.backend->folder()->selectedCount() >= 2);
             closeAndFlush(window);
         }

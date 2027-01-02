@@ -160,6 +160,7 @@ Item {
     // "28.0 KB · 11/9/26" before; just the item count for a folder, the
     // subtitle for a plugin's item.
     FolioText {
+        id: subtitle
         anchors.top: label.bottom
         anchors.topMargin: 3
         anchors.horizontalCenter: parent.horizontalCenter
@@ -216,17 +217,41 @@ Item {
             dragPicture.capture(artBox)
     }
 
+    // Bounds of the painted artwork inside `artBox` (unscaled 128×92 coords):
+    // hugs thumbnails, stand-in pages/cards/discs, and plugin glyphs so blank
+    // strips beside narrow or portrait artwork start a rubber band.
+    readonly property rect artShown: {
+        const item = artLoader.item
+        if (item && item.shown !== undefined)
+            return item.shown
+        if (tile.kind === "item")
+            return Qt.rect((art.width - 76) / 2, (art.height - 76) / 2, 76, 76)
+        return Qt.rect(0, 0, art.width, art.height)
+    }
+    readonly property real artHitX: artBox.x + artShown.x * tile.zoom
+    readonly property real artHitY: artBox.y + artShown.y * tile.zoom
+    readonly property real artHitWidth: artShown.width * tile.zoom
+    readonly property real artHitHeight: artShown.height * tile.zoom
+
     readonly property real paintedLabelWidth: Math.max(0, Math.min(label.contentWidth, label.width))
     readonly property real labelHitX: label.x + (label.width - paintedLabelWidth) / 2
     readonly property real labelHitHeight: Math.max(0, label.contentHeight)
 
+    readonly property real paintedSubtitleWidth: Math.max(0, Math.min(subtitle.contentWidth, subtitle.width))
+    readonly property real subtitleHitX: subtitle.x + (subtitle.width - paintedSubtitleWidth) / 2
+    readonly property real subtitleHitHeight: Math.max(0, subtitle.contentHeight)
+
     function hitsItem(x, y) {
-        const inArt = x >= artBox.x && x <= artBox.x + artBox.width
-                   && y >= artBox.y && y <= artBox.y + artBox.height
+        const inArt = artHitWidth > 0 && artHitHeight > 0
+                   && x >= artHitX && x <= artHitX + artHitWidth
+                   && y >= artHitY && y <= artHitY + artHitHeight
         const inLabel = paintedLabelWidth > 0 && labelHitHeight > 0
                      && x >= labelHitX && x <= labelHitX + paintedLabelWidth
                      && y >= label.y && y <= label.y + labelHitHeight
-        return inArt || inLabel
+        const inSubtitle = subtitle.visible && paintedSubtitleWidth > 0 && subtitleHitHeight > 0
+                        && x >= subtitleHitX && x <= subtitleHitX + paintedSubtitleWidth
+                        && y >= subtitle.y && y <= subtitle.y + subtitleHitHeight
+        return inArt || inLabel || inSubtitle
     }
 
     component TileHit: Item {
@@ -251,19 +276,26 @@ Item {
     // Dragging hands the file to whatever it lands on as a URI list: the
     // sidebar pins a folder, other apps get the file. The window carries
     // the drag (see FileDrag).
-    // Only the visible picture and painted name pick up the tile; the blank
-    // space beside the picture or name starts a rubber band.
+    // Only the visible artwork, painted name, and painted subtitle pick up the
+    // tile; the blank space beside them starts a rubber band.
     TileHit {
-        x: artBox.x
-        y: artBox.y
-        width: artBox.width
-        height: artBox.height
+        x: tile.artHitX
+        y: tile.artHitY
+        width: tile.artHitWidth
+        height: tile.artHitHeight
     }
     TileHit {
         x: tile.labelHitX
         y: label.y
         width: tile.paintedLabelWidth
         height: tile.labelHitHeight
+    }
+    TileHit {
+        visible: subtitle.visible && tile.paintedSubtitleWidth > 0 && tile.subtitleHitHeight > 0
+        x: tile.subtitleHitX
+        y: subtitle.y
+        width: tile.paintedSubtitleWidth
+        height: tile.subtitleHitHeight
     }
 
     // A folder's outline: a card with a tab on its top left edge, drawn as

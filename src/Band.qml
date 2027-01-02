@@ -116,7 +116,7 @@ MouseArea {
         }
     }
 
-    onPressed: (mouse) => {
+    function beginPress(mouse) {
         const vx = mouse.x - marginLeft
         // Presses on an item's drag area belong to the item (select, drag it away);
         // blank space on a row, tile padding, and view margins start a band.
@@ -141,22 +141,15 @@ MouseArea {
                 if (folder.isSelected(j))
                     before.push(j)
     }
+
+    onPressed: (mouse) => beginPress(mouse)
+    // Qt delivers MouseButtonDblClick on the second press (sometimes without a
+    // preceding MouseButtonPress on synthetic/X11 events). Initialize press state
+    // if needed without activating on press, so dragging immediately after a
+    // click draws a rubber band while releasing without dragging activates.
     onDoubleClicked: (mouse) => {
-        const vx = mouse.x - marginLeft
-        const i = view.indexAt(vx, mouse.y)
-        if (isOnItem(i, vx, mouse.y)) {
-            mouse.accepted = false
-            return
-        }
-        if (!itemHandlesBlankClick || i < 0)
-            return
-        const item = view.itemAtIndex(i)
-        if (!item || !item.clickBlank)
-            return
-        active = false
-        pressedItem = -1
-        pressedItemPath = ""
-        handleBlankTap(item, mouse.modifiers, mapToItem(null, mouse.x, mouse.y))
+        if (!active)
+            beginPress(mouse)
     }
     onPositionChanged: (mouse) => {
         if (!active)
