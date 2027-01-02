@@ -1,5 +1,6 @@
 #include "foldermodel.h"
 #include "fileops.h"
+#include "thumbnails.h"
 
 #include <QCache>
 #include <QCollator>
@@ -1630,6 +1631,9 @@ static bool recordRecentLocked(const QString &target, const QDateTime &openedAt,
     auto &pathSeqs = committedRecentPathSeqs();
     const QPair<QString, QString> pathKey(filePath, target);
     if (seq > 0 && pathSeqs.value(pathKey, 0) >= seq)
+        return false;
+
+    if (Thumbnails::isPrivate(target, Thumbnails::configuredPrivateFolders()))
         return false;
 
     QLockFile lock(filePath + QStringLiteral(".lock"));
