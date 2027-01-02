@@ -804,11 +804,11 @@ QString Plugins::setMountUser(const QString &itemPath, const QString &user) {
     const auto [plugin, id] = split(itemPath);
     if (plugin.isEmpty() || id.isEmpty())
         return {};
-    const QString trimmed = user.trimmed();
-    for (const QChar ch : trimmed) {
-        if (ch.unicode() < 0x20 || ch.unicode() == 0x7f)
+    for (const QChar ch : user) {
+        if (ch.category() == QChar::Other_Control)
             return tr("A username can't contain control characters.");
     }
+    const QString trimmed = user.trimmed();
     auto &byItem = m_mountUsers[plugin];
     if (trimmed.isEmpty()) {
         if (byItem.remove(id) == 0)

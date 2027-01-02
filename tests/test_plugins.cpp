@@ -1857,14 +1857,21 @@ private slots:
             QVERIFY(plugins.mountUser(sftpItem).isEmpty());
             QCOMPARE(plugins.mountUrl(sftpItem), QStringLiteral("sftp://box.tail.ts.net/"));
 
-            // Control characters are rejected without mutating saved state.
+            // Control characters (leading/trailing, C0, DEL, C1) are rejected without mutating saved state.
             QVERIFY(!plugins.setMountUser(sftpItem, QStringLiteral("root\nbad")).isEmpty());
+            QVERIFY(!plugins.setMountUser(sftpItem, QStringLiteral("alice\t")).isEmpty());
+            QVERIFY(!plugins.setMountUser(sftpItem, QStringLiteral("alice") + QChar(0x0085)).isEmpty());
             QVERIFY(plugins.mountUser(sftpItem).isEmpty());
 
             // Saving a trimmed username rewrites mountUrl, sidebar root, nameForMount, and details.
             QCOMPARE(plugins.setMountUser(sftpItem, QStringLiteral("  root  ")), QString());
             QCOMPARE(plugins.mountUser(sftpItem), QStringLiteral("root"));
             QCOMPARE(plugins.mountUrl(sftpItem), QStringLiteral("sftp://root@box.tail.ts.net/"));
+
+            // Newline-only or tab-containing input does not clear a saved override.
+            QVERIFY(!plugins.setMountUser(sftpItem, QStringLiteral("\n")).isEmpty());
+            QVERIFY(!plugins.setMountUser(sftpItem, QStringLiteral("\t")).isEmpty());
+            QCOMPARE(plugins.mountUser(sftpItem), QStringLiteral("root"));
 
             const QString rootFolder = Mounter::folderFor(QStringLiteral("sftp://root@box.tail.ts.net/"));
             const QString defaultFolder = Mounter::folderFor(QStringLiteral("sftp://box.tail.ts.net/"));
@@ -1930,6 +1937,18 @@ private slots:
                                              false),
                  QStringLiteral("Couldn't connect to box.ts.net: Connection failed. "
                                 "Try sftp://user@box.ts.net/ if it expects a different username."));
+        QCOMPARE(Backend::formatMountFailure(QStringLiteral("sftp://box.ts.net:2222/srv/share"),
+                                             QStringLiteral("box.ts.net"),
+                                             QStringLiteral("Connection failed"),
+                                             false),
+                 QStringLiteral("Couldn't connect to box.ts.net: Connection failed. "
+                                "Try sftp://user@box.ts.net:2222/srv/share if it expects a different username."));
+        QCOMPARE(Backend::formatMountFailure(QStringLiteral("sftp://[::1]:2222/srv"),
+                                             QStringLiteral("::1"),
+                                             QStringLiteral("Connection failed"),
+                                             false),
+                 QStringLiteral("Couldn't connect to ::1: Connection failed. "
+                                "Try sftp://user@[::1]:2222/srv if it expects a different username."));
         QCOMPARE(Backend::formatMountFailure(QStringLiteral("sftp://root@box.ts.net/"),
                                              QStringLiteral("box.ts.net"),
                                              QStringLiteral("Connection failed"),

@@ -535,8 +535,13 @@ QString Backend::formatMountFailure(const QString &url, const QString &name, con
                              .arg(name, user, error);
         }
         if (user.isEmpty() && !parsed.host().isEmpty()) {
-            return tr("Couldn't connect to %1: %2. Try sftp://user@%3/ if it expects a different username.")
-                .arg(name, error, parsed.host());
+            QUrl hintUrl = parsed;
+            hintUrl.setUserName(QStringLiteral("user"));
+            hintUrl.setPassword({});
+            if (hintUrl.path().isEmpty())
+                hintUrl.setPath(QStringLiteral("/"));
+            return tr("Couldn't connect to %1: %2. Try %3 if it expects a different username.")
+                .arg(name, error, hintUrl.toString(QUrl::RemovePassword));
         }
         if (!user.isEmpty())
             return tr("Couldn't connect to %1 as %2: %3").arg(name, user, error);
