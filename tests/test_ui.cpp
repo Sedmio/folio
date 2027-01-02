@@ -3526,15 +3526,29 @@ private slots:
             QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
             QTRY_COMPARE(f.backend->path(), dir.filePath("a_sub"));
 
-            // Second press starting within the double-click interval but held past
-            // it before releasing stationary still opens the row instead of expiring.
+            // Two separate clicks whose press-to-press gap exceeds doubleClickInterval
+            // (even if release-to-press is shorter) must NOT open the folder.
             f.backend->navigate(dir.path());
             QTRY_COMPARE(f.backend->path(), dir.path());
             QTRY_COMPARE(f.backend->folder()->count(), 21);
+            const int dcInterval = QGuiApplication::styleHints()->mouseDoubleClickInterval();
+            const int halfOver = (dcInterval * 3) / 5 + 10;
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTest::qWait(halfOver);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 1);
+            QTest::qWait(halfOver);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QCoreApplication::processEvents();
+            QCOMPARE(f.backend->path(), dir.path());
+
+            // Second press starting within the double-click interval but held past
+            // it before releasing stationary still opens the row instead of expiring.
+            QTest::qWait(dcInterval + 50);
             QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
             QTRY_COMPARE(f.backend->folder()->selectedCount(), 1);
             QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
-            QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50);
+            QTest::qWait(dcInterval + 50);
             QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
             QTRY_COMPARE(f.backend->path(), dir.filePath("a_sub"));
             closeAndFlush(window);

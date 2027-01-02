@@ -50,6 +50,7 @@ MouseArea {
     property bool adding: false
     property int pressedItem: -1
     property string pressedItemPath: ""
+    property real pressedBlankAt: 0
     property bool pressedBlankDouble: false
     property string lastBlankPath: ""
     property real lastBlankAt: 0
@@ -64,6 +65,7 @@ MouseArea {
             band.dragging = false
             band.pressedItem = -1
             band.pressedItemPath = ""
+            band.pressedBlankAt = 0
             band.pressedBlankDouble = false
             band.lastBlankPath = ""
             band.lastBlankAt = 0
@@ -95,8 +97,7 @@ MouseArea {
             : hit(rectOf(i), Qt.rect(vx, vy, 0, 0)))
     }
 
-    function handleBlankTap(item, modifiers, scenePos, isDouble) {
-        const now = Date.now()
+    function handleBlankTap(item, modifiers, scenePos, isDouble, pressedAt) {
         const path = item.path !== undefined ? item.path : ""
         handlingBlankTap = true
         try {
@@ -106,7 +107,7 @@ MouseArea {
                 item.activateBlank(scenePos)
             } else {
                 lastBlankPath = modifiers === Qt.NoModifier ? path : ""
-                lastBlankAt = lastBlankPath !== "" ? now : 0
+                lastBlankAt = lastBlankPath !== "" ? pressedAt : 0
                 lastBlankPos = scenePos
                 item.clickBlank(modifiers, scenePos)
             }
@@ -132,6 +133,7 @@ MouseArea {
         pressedItemPath = blankDelegate && blankDelegate.path !== undefined ? blankDelegate.path : ""
         const pressScene = mapToItem(null, mouse.x, mouse.y)
         const now = Date.now()
+        pressedBlankAt = pressedItemPath !== "" ? now : 0
         const sameBlankPress = pressedItemPath !== "" && pressedItemPath === lastBlankPath
             && mouse.modifiers === Qt.NoModifier
             && Math.hypot(pressScene.x - lastBlankPos.x, pressScene.y - lastBlankPos.y)
@@ -205,15 +207,17 @@ MouseArea {
         const wasDragging = dragging
         const itemIndex = pressedItem
         const itemPath = pressedItemPath
+        const pressedAt = pressedBlankAt
         const wasDouble = pressedBlankDouble
         dragging = false
         pressedItem = -1
         pressedItemPath = ""
+        pressedBlankAt = 0
         pressedBlankDouble = false
         if (!wasDragging && itemIndex >= 0) {
             const item = view.itemAtIndex(itemIndex)
             if (item && item.clickBlank && (itemPath === "" || item.path === itemPath))
-                handleBlankTap(item, mouse.modifiers, mapToItem(null, mouse.x, mouse.y), wasDouble)
+                handleBlankTap(item, mouse.modifiers, mapToItem(null, mouse.x, mouse.y), wasDouble, pressedAt)
             return
         }
         lastBlankPath = ""
@@ -238,6 +242,7 @@ MouseArea {
         active = false
         pressedItem = -1
         pressedItemPath = ""
+        pressedBlankAt = 0
         pressedBlankDouble = false
         lastBlankPath = ""
         lastBlankAt = 0
